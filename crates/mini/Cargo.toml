@@ -1,0 +1,26 @@
+[package]
+name = "aurora-mini"
+version = "0.1.0"
+edition = "2021"
+license-file = "../../LICENSE"
+publish = false
+
+[dependencies]
+aurora-theme = { path = "../theme" }
+aurora-transcript = { path = "../transcript" }
+aurora-ui = { path = "../ui" }
+async-channel = "2"
+gpui-kit = "=1.1.0"
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+aurora-chat-model = { path = "../chat-model" }
+gpui-kit = { version = "=1.1.0", features = ["test-support"] }

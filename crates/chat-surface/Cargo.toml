@@ -1,0 +1,20 @@
+[package]
+name = "aurora-chat-surface"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "aurora_chat_surface"
+
+[dependencies]
+gpui-kit = { version = "=1.1.0", features = ["syntect"] }
+aurora-theme = { path = "../theme" }
+aurora-ui = { path = "../ui" }
+aurora-chat-model = { path = "../chat-model" }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+
+[dev-dependencies]
+gpui-kit = { version = "=1.1.0", features = ["syntect", "test-support"] }
+
+# A standalone package: its own target folder, no root workspace.

@@ -1,0 +1,5 @@
+# LF line endings in every working copy, whatever `core.autocrlf` says. The program
+# reads many of these files byte for byte: with CRLF the examples in the guides stop
+# parsing, and the model is sent text that differs from the tested one.
+* text=auto eol=lf
+*.cmd text eol=crlf

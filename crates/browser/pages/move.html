@@ -1,0 +1,16 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Moving page</title>
+<style>
+  body { margin: 0; background: #10141c; overflow: hidden; }
+  i { position: absolute; width: 140px; height: 140px; border-radius: 24px; animation: go 2s linear infinite alternate; }
+  @keyframes go { to { transform: translate(60vw, 30vh) rotate(360deg); } }
+</style>
+<body>
+<script>
+  for (let n = 0; n < 12; n++) {
+    const box = document.createElement("i");
+    box.style.cssText = `left:${(n % 4) * 9}vw; top:${(n % 3) * 20}vh; background:hsl(${n * 30} 70% 60%); animation-delay:-${n * 0.17}s`;
+    document.body.append(box);
+  }
+</script>

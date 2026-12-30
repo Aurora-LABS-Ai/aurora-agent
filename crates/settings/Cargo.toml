@@ -1,0 +1,30 @@
+[package]
+name = "aurora-settings"
+version = "0.1.0"
+edition = "2021"
+license-file = "../../LICENSE"
+publish = false
+
+[lib]
+name = "aurora_settings"
+
+[dependencies]
+gpui-kit = { version = "=1.1.0", features = ["syntect"] }
+aurora-theme = { path = "../theme" }
+aurora-ui = { path = "../ui" }
+aurora-host = { path = "../host" }
+aurora-models = { path = "../models" }
+# What voice input and read aloud ask to be checked is built there, once.
+aurora-voice = { path = "../voice" }
+async-channel = "2"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+uuid = { version = "1", features = ["v4"] }
+# "Copy as image" on the Profile page: the version GPUI already builds.
+resvg = { version = "0.49", default-features = false, features = ["text"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[dev-dependencies]
+gpui-kit = { version = "=1.1.0", features = ["test-support"] }
+
+# A standalone package: its own target folder, no root workspace.

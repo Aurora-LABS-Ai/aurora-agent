@@ -1,0 +1,331 @@
+[package]
+name = "aurora"
+# The engine's own number. It is part of the name Aurora gives to some providers
+# (`CODEX_USER_AGENT` and others), so it does not follow the program's version.
+version = "2.5.0"
+description = "The engine of Aurora Agent: chats, models, tools, the terminal and the `aurora` command"
+authors = ["Aurora Labs"]
+edition = "2021"
+publish = false
+default-run = "aurora"
+
+[lib]
+name = "aurora_lib"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+# `gzip`/`brotli`/`deflate` let the web tools accept compressed pages, which is
+# what every site serves a browser — without them a page arrives as compressed
+# bytes and parses as garbage. `cookies` is needed because search endpoints set
+# a session cookie on the first request and serve a challenge page without it.
+reqwest = { version = "0.12", features = [
+    "json",
+    "stream",
+    "gzip",
+    "brotli",
+    "deflate",
+    "cookies",
+    # `api/cursor` builds its clients with `use_rustls_tls()`. This used to be
+    # switched on silently by rmcp 0.1's own reqwest dependency; say it here.
+    "rustls-tls",
+] }
+eventsource-stream = "0.2"
+futures = "0.3"
+futures-util = "0.3"
+serde_json = { version = "1", features = ["preserve_order"] }
+jsonschema = { version = "0.33", default-features = false }
+serde_yaml = "0.9"
+tokio = { version = "1", features = ["full"] }
+tokio-util = "0.7"
+async-trait = "0.1"            # `async fn` in traits with dyn-dispatch (agent_runtime)
+hostname = "0.4"
+# The machine the engine runs on: CPU load, memory, disks, the busiest
+# processes (`machine.rs`, the web version's machine card). Local reads only.
+# 0.37, not newer: 0.38+ needs a newer rustc than rust-toolchain.toml's 1.92.
+sysinfo = { version = "0.37", default-features = false, features = ["system", "disk"] }
+# `aurora serve` sign-in (`serve/access.rs`): the owner's password stored as an
+# argon2id hash, typed without echo by `aurora serve password`, and the login
+# form's body.
+argon2 = "0.5"
+rpassword = "7"
+form_urlencoded = "1"
+notify = "6"
+grep = "0.3"
+grep-regex = "0.1"
+grep-searcher = "0.1"
+toml = "0.8"
+
+# Database dependencies
+rusqlite = { version = "0.38.0", features = ["bundled", "serde_json"] }
+time = { version = "0.3", features = ["serde", "formatting"] }
+uuid = { version = "1.0", features = ["v4", "serde"] }
+# The web host (`web_host/`, AURORA_WEB=1): the interface in a browser, served
+# from 127.0.0.1 only. HTTP/1 and JSON are all it needs.
+axum = { version = "0.7", default-features = false, features = ["http1", "json", "tokio", "query"] }
+thiserror = "1.0"
+chrono = { version = "0.4", features = ["serde"] }
+
+# Diff library for comparing file changes
+similar = "2"
+
+# Web search + page fetch (src/websearch). Aurora reads the open web itself
+# rather than through a wrapper crate: the engine's result markup and a page's
+# article body are two different parsing problems, and both need to fail out
+# loud when a site changes shape.
+#
+# `dom_query` is the one HTML engine — it parses the search engine's result
+# page AND backs `dom_smoothie`, so there is a single selector implementation
+# in the build instead of two. `dom_smoothie` is a Rust port of the Readability
+# algorithm Firefox Reader View uses; it finds the article body and drops nav,
+# scripts and boilerplate. `htmd` then turns that body into Markdown, so
+# headings, lists, tables and code blocks survive into the model's context
+# instead of collapsing into one run-on line of text.
+dom_query = "0.28"
+dom_smoothie = "0.18"
+htmd = "0.5"
+# arXiv answers in Atom and nothing else, so the scholarly back ends need a
+# real XML reader. `dom_query` is an HTML engine: html5ever gives `<title>` its
+# own RAWTEXT parsing rules and relocates it, which is fine for a results page
+# and wrong for a feed whose every entry carries one. Already in the tree as a
+# transitive dependency, so naming it here costs no extra build.
+quick-xml = "0.38"
+# Pages still ship Shift_JIS, windows-1251 and friends. `encoding_rs` decodes
+# by the label the server (or the page's own <meta charset>) declares; assuming
+# UTF-8 turns every such page into replacement characters.
+encoding_rs = "0.8"
+# Parses the `Content-Type` header so a PDF, a zip or an image is named as
+# unreadable rather than fed through an HTML parser as if it were a page.
+mime = "0.3"
+
+
+# Lazy static for singleton patterns
+lazy_static = "1.4"
+
+# Cross-platform directories
+dirs = "5.0"
+dunce = "1"               # Strips Windows UNC \\?\ prefix for stable path comparisons (agent_safety)
+
+# Performance optimizations
+lru = "0.13"            # LRU cache for file contents
+parking_lot = "0.12"    # Faster mutexes than std::sync
+dashmap = "6"           # Concurrent hashmap for caching
+rayon = "1.10"          # Data-parallel I/O & CPU work (file batch reads, search/replace fan-out)
+memchr = "2.7"          # SIMD-accelerated byte search powering native search/replace
+
+# The Terminal panel's shells (`pty_sessions/`).
+portable-pty = "0.9"
+# Turns a terminal's raw output (colours, cursor moves, progress redraws) into
+# the screen and scrollback a person sees, so the agent's `terminal` tool reads
+# clean text from Rust rather than from the window's xterm.
+vt100 = "0.18"
+
+# MCP (Model Context Protocol) client support
+# The official Rust SDK carries the protocol (handshake, id correlation,
+# notifications, pagination, cancellation). Aurora keeps process launch,
+# timeouts and the legacy HTTP+SSE transport (dropped from the SDK) in `mcp/`.
+rmcp = { version = "3.5", default-features = false, features = [
+    "client",
+    "transport-child-process",
+    "transport-streamable-http-client-reqwest",
+    "reqwest-native-tls",
+] }
+# Same version rmcp's child-process transport is built on: on Windows each
+# server runs in its own job object so stopping it ends every process under it.
+process-wrap = { version = "10", features = ["tokio1"] }
+
+# Code index — structural symbol/reference index over the workspace
+# (src/code_index). tree-sitter parses syntax only: no toolchain on the user's
+# machine, and a half-written file still yields the symbols around the break,
+# which a language server cannot do. `ignore` is ripgrep's walker, already the
+# engine behind the `grep` tool, so .gitignore is honoured for free.
+tree-sitter = "0.26"
+tree-sitter-rust = "0.24"
+tree-sitter-typescript = "0.23"
+tree-sitter-python = "0.25"
+# The rest of the roster. Each grammar is one dep, one `.scm`, and one arm in
+# `Lang::from_path` — see `code_index/lang.rs`. Grammar crates pin their own
+# tree-sitter-language ABI, which is why 0.23-era grammars link against
+# tree-sitter 0.26 unchanged.
+tree-sitter-c = "0.24"
+tree-sitter-cpp = "0.23"
+tree-sitter-go = "0.25"
+tree-sitter-java = "0.23"
+tree-sitter-c-sharp = "0.23"
+tree-sitter-ruby = "0.23"
+tree-sitter-php = "0.24"
+tree-sitter-kotlin-ng = "1.1"
+tree-sitter-swift = "0.7"
+tree-sitter-dart = "0.2"
+streaming-iterator = "0.1"   # tree-sitter 0.25+ returns QueryMatches as a StreamingIterator
+ignore = "0.4"
+
+# Token counting (accurate tokenizers for GPT-4, Claude, etc.)
+tiktoken-rs = "0.6"
+
+# CLI argument parsing for `aurora .` command
+clap = { version = "4", features = ["derive"] }
+base64 = "0.22"
+# Cursor provider wire schema. Its own crate so 7.6k lines of generated
+# protobuf compile once and stay cached instead of being rebuilt on every
+# edit to `aurora` (see crates/cursor-proto/Cargo.toml).
+prost = "0.13"
+cursor-proto = { path = "../crates/cursor-proto" }
+# Cursor may set the Connect `compressed` flag on a stream frame; without this
+# those frames decode to garbage rather than failing loudly.
+flate2 = "1"
+anyhow = "1"
+
+# Image post-processing (decode → downscale → re-encode JPEG) for everything a
+# vision model is shown: browser screenshots, and files opened with `file_read`.
+# The feature list is exactly the four formats the vision APIs themselves accept,
+# so Aurora can decode anything it is allowed to send and nothing it is not.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+# The terminal app's Ctrl+V for pictures (`terminal_app/clipboard.rs`): a
+# terminal pastes text only, so a picture is read from the clipboard itself.
+# Already in the build through tauri-plugin-clipboard-manager (3.6.1).
+arboard = { version = "3", default-features = false, features = ["image-data"] }
+# Column widths of text in the terminal app (Bengali, emoji): ratatui's own
+# copy (0.2.2 in the lock), named so the app can cut a title at a column.
+unicode-width = "0.2"
+
+# Codex (ChatGPT) provider — PKCE code-challenge hashing + verifier entropy
+sha2 = "0.10"
+rand = "0.8"
+
+# Single instance detection (prevent multiple instances, pass args to existing)
+single-instance = "0.3"
+# ── `aurora` CLI presentation (src/cli_delegate) ─────────────────────────────
+#
+# The CLI is a real surface, not a debug affordance: `aurora agent` dispatches
+# work into a running Aurora and `--follow` watches it run. These four are what
+# make that readable.
+#
+# `crossterm` is the terminal backend — raw mode, key events, and the ANSI
+# support detection that makes styled output degrade correctly on a legacy
+# Windows console instead of printing escape codes at the user. Everything
+# below sits on it, so it is one backend in the build rather than three.
+crossterm = "0.29.0"
+# `ratatui` draws the live `--follow --tui` view: a running transcript, the
+# tool currently executing, and the token/cost counters, all redrawn in place.
+# A line-printing loop cannot do that without owning the whole scrollback.
+#
+# Deliberately NOT the default for `--follow`. Plain follow stays a line
+# stream, because its main consumer is another program tailing the file (see
+# `cli_delegate::task`), and an alt-screen TUI has no useful text form.
+ratatui = "0.30.2"
+# `inquire` is the interactive half: picking a model when a name like
+# `glm-5.2` exists under several providers, or picking a thread when
+# `--continue` names one that no longer exists. The alternative is making the
+# user re-run the command with an id copied from a list, which is the exact
+# friction this CLI is meant to remove.
+inquire = "0.9.4"
+# `indicatif` covers the non-TUI waits — dispatching, waiting for a cold
+# Aurora to come up — where a spinner and an elapsed clock are the whole
+# requirement and a full terminal takeover would be absurd.
+indicatif = "0.18.6"
+# `comfy-table` lays out `aurora models` / `aurora threads`. Column widths
+# have to be computed from the content (provider ids and model keys vary
+# wildly in length) and it handles the unicode width accounting that naive
+# `{:<20}` padding gets wrong.
+comfy-table = "8.0.0"
+# The Android emulator's own control channel (`phone/`): screen frames, touch
+# and keys over gRPC on localhost, the way Android Studio drives an emulator
+# whose window is hidden. Client only, no TLS (loopback), no codegen step: the
+# handful of messages Aurora sends are written out in `phone/grpc.rs`.
+tonic = { version = "0.13", default-features = false, features = ["channel", "codegen", "prost"] }
+
+# Note: Checkpoint system uses git CLI directly instead of git2
+# because git2's index operations don't properly work with external worktrees
+
+# Note: Undo/Redo uses a simple custom stack implementation
+# (the undo crate's API was not a good fit for our per-file use case)
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.55"
+# `process_wrap::tokio::CreationFlags` takes this exact version's flag type, so
+# MCP servers can start with CREATE_NO_WINDOW inside their job object. It is the
+# copy process-wrap already builds; the rename keeps it apart from `windows` 0.61.
+windows-pw = { package = "windows", version = "0.62", features = ["Win32_System_Threading"] }
+# `Win32_Globalization` supplies MultiByteToWideChar, used to decode console
+# output that PowerShell / cmd emit in the OEM code page rather than UTF-8.
+# `Win32_System_Diagnostics_Debug` + `Win32_System_Threading` are the fatal-crash
+# reporter in `crash.rs`: a vectored exception handler plus the stack guarantee
+# that lets it run when the crash IS an exhausted stack. The FileSystem/Time
+# groups are its allocation-free writer (a handle opened at install, raw
+# `WriteFile`, no `format!`).
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_Storage_FileSystem",
+    # `AttachConsole` + `GetStdHandle`. Aurora ships as ONE windowless binary
+    # that is also its own CLI, and a windowless process starts with no console
+    # — so every `aurora --help` in a release build printed nothing at all.
+    # `crate::console` borrows the parent terminal back. See its module docs.
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_Debug",
+    # `CreateToolhelp32Snapshot` + `Process32FirstW/NextW`, used by
+    # `commands::terminal` to find what a shell has left running before its tab
+    # is closed. Chosen over shelling out to wmic/PowerShell: it needs no child
+    # process, and wmic is gone on current Windows 11.
+    "Win32_System_Diagnostics_ToolHelp",
+    # Job objects: `commands::process_tracking` assigns each agent shell to a
+    # job so that, at exit, "what did this command leave running?" is answered
+    # by job MEMBERSHIP — which survives dead intermediate processes, unlike a
+    # parent-pid walk (git-bash launches through a wrapper, so the chain to a
+    # `sleep &` survivor breaks the moment the shell dies).
+    "Win32_System_JobObjects",
+    # `EXCEPTION_POINTERS`, `PVECTORED_EXCEPTION_HANDLER` and
+    # `AddVectoredExceptionHandler` are all gated on this one, not on
+    # `Diagnostics_Debug` as their documentation placement suggests.
+    "Win32_System_Kernel",
+    # `CreateRoundRectRgn` + `SetWindowRgn`: `services::browser_view` rounds a
+    # browser page's window to the device frame's screen corners. A native page
+    # is a square child window; nothing drawn in the DOM can round it.
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+] }
+# Bluetooth LE for `lights` (Aurora drives LED strips). Windows
+# only on purpose: on Linux btleplug needs the system dbus library, which the
+# headless Linux build must not need; there the lights report "not available".
+# It builds on `windows` 0.62, the copy process-wrap already brings in.
+btleplug = "0.13"
+
+[dev-dependencies]
+# Isolated tempdirs for filesystem tests (threads JSONL, paths, writer/reader).
+tempfile = "3"
+# `test-util` is NOT part of tokio's "full", and it is what makes
+# `#[tokio::test(start_paused = true)]` available. The stream-retry tests wait
+# out a 1s/2s backoff; with a paused clock tokio auto-advances it, so the suite
+# proves the backoff without spending the seconds. Dev-only — the shipped
+# binary never links it.
+tokio = { version = "1", features = ["test-util"] }
+
+[features]
+# `cpu-only` no longer gates anything: speech moved out of process (CrispASR),
+# so there is no compiled GPU runtime left to opt into. Kept as the default so
+# an existing build command with `--features cpu-only` still resolves.
+default = ["cpu-only"]
+
+# The parts of the earlier Tauri program that are still in the source. It cannot
+# be switched on: its libraries are gone, and this code goes next.
+desktop = ["browser"]
+browser = []
+
+# CPU-only build (no GPU acceleration) — safest default
+cpu-only = []
+
+# `verify_only` is consumed by the standalone verification crates under
+# `target/__verify_*` that mount Aurora's source via `#[path]` to test a
+# single module in isolation (the main `cargo test` binary cannot launch
+# on Windows because of an ONNX runtime DLL link order issue). Production
+# builds never enable it; the gated `#[cfg(feature = "verify_only")]`
+# blocks pivot to no-op stubs in that mode and the live Tauri/system
+# implementations otherwise. Declared here so rustc's `unexpected_cfgs`
+# lint accepts the cfg name without us having to scatter
+# `#[allow(unexpected_cfgs)]` across every module that touches it.
+verify_only = []

@@ -1,0 +1,32 @@
+# Build output
+/target/
+/crates/quantum-speech/target/
+/dist/
+
+# Chromium, fetched for a build
+/third-party/
+
+# Values a build needs and the repository must not hold
+/engine/private/
+
+# Logs and databases
+*.log
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+
+# One person's machine
+/.build-folder
+.env
+.env.*
+.mcp.json
+.knowledge/
+.aurora/
+.claude/
+CLAUDE.md
+.vs/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

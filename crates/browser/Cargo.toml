@@ -1,0 +1,40 @@
+[package]
+name = "aurora-browser"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+aurora-theme = { path = "../theme" }
+aurora-ui = { path = "../ui" }
+gpui-kit = "=1.1.0"
+cef = { version = "=158.1.1", default-features = false, features = ["sandbox"] }
+serde_json = "1"
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+async-channel = "2"
+smallvec = "1"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_SystemInformation",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+raw-window-handle = "0.6"
+# `agent/`: the engine's browser tools driving this browser.
+aurora = { path = "../../engine", default-features = false, features = ["cpu-only"] }
+async-trait = "0.1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+
+[dev-dependencies]
+gpui-kit = { version = "=1.1.0", features = ["test-support"] }
+
+# The program that tests and measures this browser. With Chromium's sandbox on,
+# Windows allows only one shape: CEF's own bootstrap.exe, renamed, loading a DLL
+# of the same name.
+[[example]]
+name = "aurora_browser_lab"
+path = "examples/lab/main.rs"
+crate-type = ["cdylib"]

@@ -1,0 +1,171 @@
+/* Ready-made pieces for a design in the Canvas. A look sets type, shape and
+   spacing; the design's own colours come from `main`, `paper` and `ink`. Every
+   rule is one class deep, so a design's own style always wins. */
+@layer kit {
+*, ::before, ::after { box-sizing: border-box }
+html, body { height: 100%; margin: 0 }
+body { display: flex; flex-direction: column; font-family: "Segoe UI", sans-serif }
+:where(h1, h2, h3, p, ul, ol, figure, blockquote, dl, dd) { margin: 0; padding: 0 }
+:where(ul, ol) { list-style: none }
+:where(svg) { display: block; max-width: 100% }
+k-boards, k-board, k-bar, k-hero, k-cards, k-card, k-list, k-item, k-prices, k-plan, k-stats, k-stat, k-quote,
+k-form, k-field, k-part, k-row, k-phone, k-window, k-chart, k-art, k-faq, k-footer, k-tabs { display: block }
+
+/* Several designs, one shown at a time. */
+k-boards { flex: 1; min-height: 0; display: flex; flex-direction: column }
+.k-switch { flex: none; display: flex; gap: 2px; padding: 6px 10px; overflow-x: auto; background: #1b1b1d }
+.k-switch button { font: 600 13px/1 "Segoe UI", sans-serif; color: #b9b9be; background: none; border: 0; border-radius: 6px; padding: 9px 14px; white-space: nowrap; cursor: pointer }
+.k-switch button:hover { background: #2a2a2d; color: #fff }
+.k-switch button:active { background: #38383c }
+.k-switch button:focus-visible { outline: 0; background: #38383c; color: #fff; text-decoration: underline }
+.k-switch button[aria-selected=true] { background: #f4f4f5; color: #18181a }
+
+k-board {
+  --main: #c8102e; --paper: #fff; --ink: #1a1414;
+  --display: "Segoe UI", sans-serif; --text: "Segoe UI", sans-serif;
+  --weight: 700; --track: -.02em; --lead: 1.02; --case: none; --big: 9.5cqi; --big-most: 104px; --mid: clamp(26px, 4.4cqi, 44px);
+  --radius: 10px; --press: 8px; --edge: 0px; --gap: 16px; --room: clamp(20px, 5cqi, 64px); --tall: clamp(36px, 7cqi, 88px);
+  container-type: inline-size; flex: 1; min-height: 0; overflow: auto; scroll-behavior: smooth;
+  background: var(--paper); color: var(--ink); font: 400 16px/1.55 var(--text);
+}
+k-boards > k-board:not(.k-on) { display: none }
+@media (prefers-reduced-motion: reduce) { k-board { scroll-behavior: auto } }
+
+k-board[look=poster] { --display: Impact, "Arial Narrow", sans-serif; --text: Bahnschrift, "Segoe UI", sans-serif; --weight: 400; --track: 0; --lead: .88; --case: uppercase; --big: 17cqi; --big-most: 240px; --radius: 0px; --press: 0px; --gap: 0px; --paper: #fff1e2 }
+k-board[look=editorial] { --display: Georgia, serif; --text: Georgia, serif; --weight: 400; --track: -.025em; --lead: 1.05; --big: 7.4cqi; --big-most: 88px; --radius: 0px; --press: 0px; --gap: 28px; --paper: #f6efe8 }
+k-board[look=playful] { --display: "Trebuchet MS", sans-serif; --text: "Trebuchet MS", sans-serif; --track: -.035em; --lead: .98; --radius: 26px; --press: 22px; --gap: 14px; --paper: #ffeadd }
+k-board[look=swiss] { --display: "Arial", sans-serif; --text: "Arial", sans-serif; --track: -.045em; --lead: .95; --big: 11cqi; --big-most: 132px; --radius: 0px; --press: 0px; --edge: 1px; --gap: 20px }
+k-board[look=product] { --display: "Segoe UI Variable Display", "Segoe UI", sans-serif; --weight: 600; --big: 7cqi; --big-most: 72px; --radius: 12px; --press: 8px; --edge: 1px }
+k-board[look=night] { --display: Bahnschrift, sans-serif; --text: "Segoe UI", sans-serif; --weight: 600; --track: -.02em; --paper: #100c0d; --ink: #f5ecea; --radius: 6px; --press: 4px; --edge: 1px }
+k-board[look=luxury] { --display: "Palatino Linotype", Palatino, serif; --text: "Segoe UI Light", "Segoe UI", sans-serif; --weight: 400; --track: .01em; --lead: 1.12; --big: 6.4cqi; --big-most: 76px; --radius: 0px; --press: 0px; --edge: 1px; --gap: 32px; --tall: clamp(48px, 9cqi, 120px); --paper: #f8f4ee }
+k-board[look=terminal] { --display: Consolas, monospace; --text: Consolas, monospace; --weight: 700; --track: -.04em; --big: 7.6cqi; --big-most: 84px; --radius: 0px; --press: 0px; --edge: 1px; --paper: #140f0f; --ink: #f0e4e2 }
+
+/* What a piece stands on. The colours that can be read on it are worked out by the kit. */
+.k-ground { background: var(--bg); color: var(--fg) }
+.k-on-paper { --bg: var(--paper); --fg: var(--paper-fg); --go: var(--paper-go); --go-fg: var(--paper-go-fg) }
+.k-on-main { --bg: var(--main); --fg: var(--main-fg); --go: var(--main-go); --go-fg: var(--main-go-fg) }
+.k-on-ink { --bg: var(--dark); --fg: var(--dark-fg); --go: var(--dark-go); --go-fg: var(--dark-go-fg) }
+.k-on-tint { --bg: var(--tint); --fg: var(--tint-fg); --go: var(--tint-go); --go-fg: var(--tint-go-fg) }
+.k-ground { --line: color-mix(in oklab, var(--fg) 22%, var(--bg)); --dim: color-mix(in oklab, var(--fg) 78%, var(--bg)) }
+
+.k-part { padding: var(--tall) var(--room) }
+.k-title { font: var(--weight) var(--mid)/1.1 var(--display); letter-spacing: var(--track); text-transform: var(--case); text-wrap: balance }
+.k-head { display: grid; gap: 10px; margin-bottom: clamp(20px, 3.4cqi, 40px) }
+.k-head p { max-width: 58ch; color: var(--dim) }
+.k-dim { color: var(--dim) }
+
+.k-go { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 10px 22px; border: 0; border-radius: var(--press); background: var(--go); color: var(--go-fg); font: 600 16px/1.2 var(--text); text-decoration: none; cursor: pointer; transition: background .12s, color .12s }
+.k-go:hover { background: color-mix(in oklab, var(--go) 86%, var(--go-fg)) }
+.k-go:active { background: color-mix(in oklab, var(--go) 74%, var(--go-fg)) }
+.k-go:focus-visible { outline: 0; background: var(--go-fg); color: var(--go); box-shadow: inset 0 0 0 2px var(--go) }
+.k-go.k-less { background: transparent; color: var(--fg); box-shadow: inset 0 0 0 1px var(--fg) }
+.k-go.k-less:is(:hover, :focus-visible) { background: var(--fg); color: var(--bg) }
+.k-doing { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 26px }
+
+.k-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 28px; padding: 16px var(--room) }
+.k-bar .k-brand { margin-right: auto; font: var(--weight) 22px/1.2 var(--display); letter-spacing: var(--track); text-transform: var(--case) }
+.k-bar nav { display: flex; flex-wrap: wrap; gap: 6px 22px }
+@container (max-width: 520px) { .k-bar nav { order: 1; width: 100% } }
+.k-bar nav a { color: inherit; text-decoration: none; padding: 6px 0; box-shadow: inset 0 0 0 transparent }
+.k-bar nav a:is(:hover, :focus-visible) { outline: 0; box-shadow: inset 0 -2px 0 currentColor }
+.k-bar .k-go { min-height: 38px; padding: 8px 16px; font-size: 15px }
+
+.k-hero { display: grid; gap: clamp(20px, 4cqi, 56px); padding: var(--tall) var(--room); align-items: end }
+.k-hero h1 { font: var(--weight) clamp(30px, var(--big), var(--big-most))/var(--lead) var(--display); letter-spacing: var(--track); text-transform: var(--case); text-wrap: balance; overflow-wrap: break-word }
+.k-hero .k-words > p { margin-top: 20px; max-width: 44ch; font-size: clamp(17px, 1.9cqi, 21px); line-height: 1.5 }
+.k-hero k-art { min-height: 220px; height: 34cqi; max-height: 480px; border-radius: var(--radius) }
+.k-hero[data-layout=centre] { text-align: center; justify-items: center }
+.k-hero[data-layout=centre] .k-words > p { margin-inline: auto }
+.k-hero[data-layout=centre] .k-doing { justify-content: center }
+.k-hero[data-layout=centre] k-art { width: 100% }
+.k-hero[data-layout=cover] { position: relative; min-height: min(72cqi, 560px); isolation: isolate; overflow: hidden }
+.k-hero[data-layout=cover] k-art { position: absolute; inset: 0; height: auto; max-height: none; border-radius: 0; z-index: -1 }
+.k-hero[data-layout=cover] .k-words { justify-self: start; align-self: end; padding: 24px; margin: 0 -8px -8px; background: var(--bg); max-width: min(100%, 720px) }
+@container (min-width: 720px) {
+  .k-hero[data-layout=split] { grid-template-columns: 6fr 5fr }
+  .k-hero[data-layout=split] h1 { font-size: clamp(38px, calc(var(--big) * .72), var(--big-most)) }
+  .k-hero[data-layout=split] k-art { height: 100%; min-height: 380px }
+}
+
+.k-cards { display: grid; gap: var(--gap); grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)) }
+@container (min-width: 720px) {
+  .k-cards[data-layout=lead] { grid-template-columns: repeat(12, 1fr) }
+  .k-cards[data-layout=lead] > * { grid-column: span 4 }
+  .k-cards[data-layout=lead] > :first-child { grid-column: span 8; grid-row: span 2 }
+  .k-cards[data-layout=lead] > :first-child k-art { flex: 1; height: auto }
+  .k-cards[data-layout=lead] > :first-child .k-in { flex: none }
+  .k-cards[data-layout=lead] > :first-child h3 { font-size: 34px }
+}
+.k-card { display: flex; flex-direction: column; border-radius: var(--radius); overflow: hidden; border: var(--edge) solid var(--line) }
+.k-card k-art { height: 190px }
+.k-card .k-in { padding: 20px; display: flex; flex-direction: column; gap: 6px; flex: 1 }
+.k-card h3, .k-item h3 { font: var(--weight) 22px/1.15 var(--display); letter-spacing: var(--track); text-transform: var(--case) }
+.k-card .k-end { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-top: auto; padding-top: 14px }
+.k-price { font-variant-numeric: tabular-nums; font-weight: 600; font-size: 18px }
+
+.k-item { display: grid; grid-template-columns: 1fr auto; gap: 4px 24px; align-items: center; padding: 16px 0; border-top: 1px solid var(--line) }
+.k-list > :last-child > .k-item { border-bottom: 1px solid var(--line) }
+.k-item .k-end { display: flex; align-items: center; gap: 18px }
+.k-item .k-go { min-height: 38px; padding: 7px 16px; font-size: 15px }
+
+.k-prices { display: grid; gap: var(--gap); grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)) }
+.k-plan { display: flex; flex-direction: column; gap: 14px; padding: 26px; height: 100%; border-radius: var(--radius); border: max(1px, var(--edge)) solid var(--line) }
+.k-plan .k-sum { font: var(--weight) 42px/1 var(--display); letter-spacing: var(--track) }
+.k-plan .k-sum small { font: 400 15px var(--text); letter-spacing: 0; margin-left: 6px }
+.k-plan li { padding: 9px 0; border-top: 1px solid var(--line) }
+.k-plan .k-go { margin-top: auto; width: 100% }
+
+.k-stats { display: grid; gap: 24px var(--gap); grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)) }
+.k-stat b { display: block; font: var(--weight) clamp(34px, 6cqi, 64px)/1 var(--display); letter-spacing: var(--track); font-variant-numeric: tabular-nums }
+.k-stat span { display: block; margin-top: 8px; color: var(--dim) }
+
+.k-quote blockquote { font: var(--weight) clamp(24px, 4cqi, 44px)/1.2 var(--display); letter-spacing: var(--track); max-width: 26ch; text-wrap: pretty }
+.k-quote figcaption { margin-top: 20px; color: var(--dim) }
+
+.k-form { display: grid; gap: 16px; max-width: 560px }
+.k-field { display: grid; gap: 6px; font-weight: 600; font-size: 15px }
+.k-field :is(input, select, textarea) { font: 400 16px/1.4 var(--text); min-height: 44px; padding: 10px 12px; width: 100%; color: var(--fg); background: color-mix(in oklab, var(--fg) 6%, var(--bg)); border: 1px solid color-mix(in oklab, var(--fg) 55%, var(--bg)); border-radius: min(var(--press), 10px) }
+.k-field :is(input, select, textarea):focus { outline: 0; border-color: var(--fg); background: color-mix(in oklab, var(--fg) 11%, var(--bg)) }
+.k-field option { color: #111; background: #fff }
+.k-said { font-weight: 600 }
+
+.k-faq details { border-top: 1px solid var(--line) }
+.k-faq details:last-child { border-bottom: 1px solid var(--line) }
+.k-faq summary { cursor: pointer; padding: 16px 0; font-weight: 600; font-size: 18px; list-style: none; display: flex; justify-content: space-between; gap: 20px }
+.k-faq summary::after { content: "+"; font-weight: 400 }
+.k-faq [open] summary::after { content: "\2212" }
+.k-faq summary:is(:hover, :focus-visible) { outline: 0; text-decoration: underline; text-underline-offset: 4px }
+.k-faq details p { padding-bottom: 18px; max-width: 62ch; color: var(--dim) }
+
+.k-tabs [role=tablist] { display: flex; flex-wrap: wrap; gap: 4px 22px; border-bottom: 1px solid var(--line); margin-bottom: 22px }
+.k-tabs [role=tab] { font: 600 16px var(--text); color: var(--dim); background: none; border: 0; padding: 10px 0; margin-bottom: -1px; border-bottom: 2px solid transparent; cursor: pointer }
+.k-tabs [role=tab]:is(:hover, :focus-visible) { outline: 0; color: var(--fg); border-color: var(--line) }
+.k-tabs [role=tab][aria-selected=true] { color: var(--fg); border-color: var(--go) }
+
+.k-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 14px 40px; padding: clamp(24px, 4cqi, 48px) var(--room) }
+.k-foot b { font: var(--weight) 22px/1.2 var(--display); letter-spacing: var(--track); text-transform: var(--case) }
+
+k-art { overflow: hidden; background: var(--sky); position: relative }
+k-art > svg { width: 100%; height: 100% }
+
+.k-row { display: flex; flex-wrap: wrap; gap: clamp(20px, 4cqi, 48px); align-items: flex-start; justify-content: center }
+.k-row:has(> k-arrow) { gap: clamp(56px, 17cqi, 170px); align-items: center }
+.k-phone { width: 300px }
+.k-phone figcaption, .k-window figcaption { margin-top: 12px; text-align: center; color: var(--dim); font-size: 14px }
+.k-phone .k-glass { height: 620px; border: 9px solid #26262a; border-radius: 42px; overflow: hidden; background: #26262a }
+.k-phone k-board { height: 100%; border-radius: 33px; --room: 18px; --tall: 26px; scrollbar-width: none }
+.k-phone k-board::before { content: "9:41"; display: block; padding: 12px 24px 4px; font: 600 13px "Segoe UI", sans-serif }
+.k-window { flex: 1 1 300px; min-width: 0 }
+.k-window .k-glass { height: 460px; border: 1px solid color-mix(in oklab, var(--fg, #888) 30%, transparent); border-radius: 10px; overflow: hidden; display: flex; flex-direction: column }
+.k-window .k-cap { flex: none; padding: 9px 14px; font: 600 13px "Segoe UI", sans-serif; background: #202023; color: #e6e6e8 }
+
+.k-chart svg { width: 100%; height: auto; overflow: visible }
+.k-chart text { font: 13px var(--text); fill: var(--dim) }
+.k-chart .k-worth { fill: var(--fg); font-weight: 600 }
+
+k-arrow { display: none }
+.k-arrows { position: absolute; left: 0; top: 0; pointer-events: none; overflow: visible; z-index: 5 }
+.k-arrows path { fill: none; stroke: var(--go); stroke-width: 2 }
+.k-arrows .k-tip { fill: var(--go); stroke: none }
+.k-arrows text { font: 600 13px var(--text); fill: var(--fg); paint-order: stroke; stroke: var(--bg); stroke-width: 5px; text-anchor: middle }
+}

@@ -1,0 +1,32 @@
+[package]
+name = "aurora-engine-link"
+version = "0.1.0"
+edition = "2021"
+license-file = "../../LICENSE"
+publish = false
+
+[dependencies]
+aurora = { path = "../../engine", default-features = false, features = ["cpu-only"] }
+aurora-chat-model = { path = "../chat-model" }
+aurora-host = { path = "../host" }
+# The one rule for which model may be sent with (`State::send_problem`).
+aurora-models = { path = "../models" }
+anyhow = "1"
+async-channel = "2"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4"] }
+dirs = "6"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+tokio = { version = "1", features = ["full"] }
+
+[dev-dependencies]
+# Waits for the engine link in `tests/wakes.rs`.
+pollster = "0.4"
+# Made-up providers for the tests of `gate.rs`; no engine is started by them.
+aurora-models = { path = "../models", features = ["sample"] }
+# What the pages save, tried against a made-up database (`tests/saves.rs`).
+aurora-save-gate = { path = "../save-gate" }
+rusqlite = { version = "0.38", features = ["bundled", "backup"] }

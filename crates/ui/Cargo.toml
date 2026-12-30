@@ -1,0 +1,31 @@
+[package]
+name = "aurora-ui"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "aurora_ui"
+
+[dependencies]
+# `syntect`: code colouring. Declared here, so everything that uses the shared
+# parts builds gpui-kit the same way.
+gpui-kit = { version = "=1.1.0", features = ["syntect"] }
+aurora-theme = { path = "../theme" }
+# Embeds the icon files (MIT). `debug-embed` so a debug build carries them too.
+rust-embed = { version = "8", features = ["debug-embed"] }
+# An opened picture: its size, and the softened window behind it.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+raw-window-handle = "0.6"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_Xps",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+# A standalone package: its own target folder, no root workspace.
+[dev-dependencies]
+gpui-kit = { version = "=1.1.0", features = ["syntect", "test-support"] }

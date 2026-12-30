@@ -1,0 +1,33 @@
+[package]
+name = "aurora-save-gate"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "aurora_save_gate"
+
+[dependencies]
+async-channel = "2"
+aurora-host = { path = "../host" }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+dirs = "6"
+# SQLite's own backup, so a copy is whole even while the engine is writing.
+rusqlite = { version = "0.38", features = ["bundled", "backup"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+# The guard today's Aurora holds while it runs (`cli_delegate/presence.rs`).
+single-instance = "0.3"
+
+# Today's Aurora by its windows, while this program holds the guard itself.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+pollster = "0.4"
+tempfile = "3"
+
+# A standalone package: its own target folder, no root workspace.

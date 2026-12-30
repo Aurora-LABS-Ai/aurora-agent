@@ -1,0 +1,35 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Input test</title>
+<style>
+  body { margin: 0; padding: 12px 16px; font: 16px system-ui, sans-serif; background: #fff; color: #111; }
+  input, textarea, select, button { font: inherit; padding: 4px 8px; }
+  #row > * { margin-right: 10px; }
+  #words { max-width: 420px; }
+  #drag { display: inline-block; padding: 8px 14px; background: #ddd; }
+  #drop { display: inline-block; width: 160px; height: 40px; border: 2px dashed #999; vertical-align: middle; }
+</style>
+<form id="form"><div id="row">
+  <input id="one" placeholder="first"><input id="two" placeholder="second">
+  <select id="pick"><option>alpha</option><option>bravo</option><option>charlie</option></select>
+</div></form>
+<p id="words">The quick brown fox jumps over the lazy dog near the quiet river bank.</p>
+<p><a id="link" href="about:blank#followed">a plain link</a> · <a id="popup" href="about:blank#popup" target="_blank">opens a new window</a> ·
+   <a id="save" download="notes.txt" href="data:text/plain,made-up%20notes">download notes</a> · <input id="file" type="file"></p>
+<p><span id="drag" draggable="true">drag me</span> <span id="drop"></span></p>
+<script>
+  window.seen = { submits: 0, keys: [], composed: [], dropped: "", file: "" };
+  form.addEventListener("submit", (e) => { e.preventDefault(); seen.submits++; });
+  // Enter in a form with several fields submits only with a button; say so ourselves.
+  document.addEventListener("keydown", (e) => {
+    seen.keys.push((e.ctrlKey ? "ctrl+" : "") + (e.shiftKey ? "shift+" : "") + e.key);
+    if (e.key === "Enter" && e.target.tagName === "INPUT") seen.submits++;
+  });
+  one.addEventListener("compositionstart", () => seen.composed.push("start"));
+  one.addEventListener("compositionend", (e) => seen.composed.push("end " + e.data));
+  drag.addEventListener("dragstart", (e) => e.dataTransfer.setData("text/plain", "carried"));
+  drop.addEventListener("dragover", (e) => e.preventDefault());
+  drop.addEventListener("drop", (e) => { e.preventDefault(); seen.dropped = e.dataTransfer.getData("text/plain"); });
+  file.addEventListener("change", () => (seen.file = [...file.files].map((f) => f.name + " " + f.size).join(",")));
+</script>

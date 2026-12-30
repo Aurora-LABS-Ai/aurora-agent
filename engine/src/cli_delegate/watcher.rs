@@ -1,0 +1,981 @@
+//! The running app's side of the hand-off: noticing a dispatched task and
+//! claiming it.
+//!
+//! Installed once at startup by [`crate::run_with_args`]. Two mechanisms, and
+//! both are needed:
+//!
+//! - **A sweep at startup**, because a task can be dispatched *before* Aurora
+//!   exists. `aurora agent` writes the request and then launches the app, so
+//!   the very task that caused the launch is already on disk by the time the
+//!   watcher starts — and no filesystem event will ever fire for it.
+//! - **A watch afterwards**, via `notify` (already in the build, driving the
+//!   file explorer), so a task dispatched while Aurora is running is picked up
+//!   within milliseconds rather than on a poll interval.
+//!
+//! ## Claiming happens here; running happens in the window
+//!
+//! This module takes ownership of a request and hands it to the frontend. It
+//! does not execute anything. The Agent Window owns conversations — the thread
+//! list, the model pin, the composer that a message has to enter through for
+//! the transcript to render — and a task that bypassed it would run invisibly,
+//! which is the opposite of what this feature is for.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use notify::{recommended_watcher, Config, EventKind, RecursiveMode, Watcher};
+use tauri::{AppHandle, Emitter};
+
+use super::inbox::Inbox;
+use super::ops::question;
+use super::owner;
+use super::task::{Delivery, DeliveryOutcome, ResultKind, TaskEvent, TaskRequest};
+
+/// Event carrying a claimed task to the Agent Window.
+///
+/// Named on the frontend as `cli-task`. Deliberately *not* `cli-open`, which
+/// the IDE window already listens for and which means "open this folder" —
+/// two different intents on one channel would have each window acting on the
+/// other's messages.
+pub const CLI_TASK_EVENT: &str = "cli-task";
+
+/// How long to wait after a filesystem event before sweeping.
+///
+/// A write-then-rename produces several events in quick succession, and a
+/// sweep per event would read the directory three times to find one task. It
+/// also lets the rename land before the sweep looks: a sweep racing the rename
+/// finds nothing and relies on the next event, which for the final rename
+/// would never come.
+const SETTLE: Duration = Duration::from_millis(120);
+
+/// How long a claimed-but-undelivered task waits for the window to appear.
+///
+/// A cold launch reaches this code before the frontend has mounted, so the
+/// first sweep can happen with nobody listening — Tauri events are not
+/// buffered, and an emit into an unmounted window is simply lost. Rather than
+/// emit-and-hope, an undeliverable task stays queued and is retried.
+const DELIVERY_RETRY: Duration = Duration::from_millis(400);
+
+/// Attempts at delivering a task before giving up on this app's lifetime.
+///
+/// Twelve attempts at [`DELIVERY_RETRY`] is a little under five seconds, which
+/// covers a cold frontend boot with room to spare. Past that the window is not
+/// coming, and the task is left *unclaimed* so a later Aurora can take it —
+/// rather than consumed by an instance that could not run it.
+const DELIVERY_ATTEMPTS: u32 = 12;
+
+/// Start watching the task directory. Called once, at app startup.
+///
+/// Returns the watcher, which must be kept alive: dropping it stops the
+/// watch. The initial sweep runs on a background thread so a directory full of
+/// queued tasks cannot delay the window appearing.
+pub fn install(app: AppHandle) -> Option<notify::RecommendedWatcher> {
+    let inbox = Inbox::open();
+    let dir = inbox.dir().to_path_buf();
+    // Read now, before this process can claim anything: see `close_leftovers`.
+    // Only by the Aurora that holds the presence lock. A second Aurora on the
+    // same data folder (a dev build beside the installed app) would otherwise
+    // close tasks the first one is still running.
+    let leftovers = if holds_presence(&app) {
+        open_claimed(&inbox)
+    } else {
+        Vec::new()
+    };
+
+    // The catch-up sweep. Deferred to a thread with a short delay rather than
+    // run inline: at this point in startup the frontend has not mounted, and
+    // delivering to it would be delivering to nobody.
+    {
+        let app = app.clone();
+        let inbox = inbox.clone();
+        std::thread::spawn(move || {
+            close_leftovers(&inbox, leftovers);
+            std::thread::sleep(SETTLE);
+            sweep(&app);
+        });
+    }
+
+    let handler_app = app.clone();
+    let mut watcher = match recommended_watcher(move |event: notify::Result<notify::Event>| {
+        let Ok(event) = event else {
+            return;
+        };
+        // Only creations and renames can produce a claimable request; ignoring
+        // the rest keeps a busy transcript (appended to on every agent event,
+        // in this same directory) from triggering a sweep per line.
+        if !matches!(event.kind, EventKind::Create(_) | EventKind::Modify(_)) {
+            return;
+        }
+        if !event
+            .paths
+            .iter()
+            .any(|path| is_request_path(path) || is_cancel_path(path) || is_answer_path(path))
+        {
+            return;
+        }
+        let app = handler_app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(SETTLE);
+            sweep(&app);
+        });
+    }) {
+        Ok(watcher) => watcher,
+        Err(error) => {
+            crate::logging::log_error(
+                "cli.watcher",
+                &format!("could not watch the CLI task directory: {error}"),
+            );
+            return None;
+        }
+    };
+
+    if let Err(error) = watcher.configure(Config::default().with_compare_contents(false)) {
+        crate::logging::log_error("cli.watcher", &format!("watcher config failed: {error}"));
+    }
+
+    // Non-recursive: everything lives directly in this one directory, and a
+    // recursive watch would also report every transcript append.
+    if let Err(error) = watcher.watch(&dir, RecursiveMode::NonRecursive) {
+        crate::logging::log_error(
+            "cli.watcher",
+            &format!("could not watch {}: {error}", dir.display()),
+        );
+        return None;
+    }
+
+    Some(watcher)
+}
+
+/// Whether a path is a pending request rather than a transcript.
+fn is_request_path(path: &PathBuf) -> bool {
+    path.to_string_lossy().ends_with(super::task::TASK_SUFFIX)
+}
+
+/// Whether a path is someone asking for a task to stop.
+fn is_cancel_path(path: &PathBuf) -> bool {
+    path.to_string_lossy()
+        .ends_with(super::cancel::CANCEL_SUFFIX)
+}
+
+/// Whether a path is an answer to a task's open question.
+fn is_answer_path(path: &PathBuf) -> bool {
+    path.to_string_lossy().ends_with(question::ANSWER_SUFFIX)
+}
+
+/// Claim every pending task and deliver it to the window.
+pub fn sweep(app: &AppHandle) {
+    let inbox = Inbox::open();
+
+    // Cancellations first. A task that was dispatched and cancelled before this
+    // sweep — the "wrong command, Ctrl-C, retype" sequence — should never be
+    // claimed at all, and doing this first is what makes that ordering hold
+    // rather than starting the turn and stopping it a moment later.
+    sweep_cancellations(app, &inbox);
+    // A task the native window runs keeps its own answers and cancels (`owner`).
+    for task_id in owner::answers_to_take(&inbox) {
+        deliver_answer(app, &inbox, &task_id);
+    }
+    let pending = match inbox.pending() {
+        Ok(pending) => pending,
+        Err(error) => {
+            crate::logging::log_error("cli.watcher", &format!("could not list tasks: {error}"));
+            return;
+        }
+    };
+
+    for request in pending {
+        // A follow-up to a conversation another Aurora is running is its to take.
+        if request.thread_id.as_deref().is_some_and(|thread| owner::thread_held_elsewhere(&inbox, thread)) {
+            continue;
+        }
+        // Claim first. The claim is what makes this instance the owner, and
+        // doing it before delivery means a second window sweeping the same
+        // directory cannot also deliver the task.
+        let claimed = match inbox.claim(&request.id) {
+            Ok(claimed) => claimed,
+            Err(super::inbox::InboxError::AlreadyClaimed(_)) => continue,
+            Err(error) => {
+                crate::logging::log_error(
+                    "cli.watcher",
+                    &format!("could not claim task {}: {error}", request.id),
+                );
+                continue;
+            }
+        };
+
+        let app = app.clone();
+        // One thread per task so a slow delivery cannot hold up the others,
+        // and so the retry loop below never runs on the filesystem-event
+        // thread (where blocking would stall every later notification). A
+        // task waiting for its conversation's turn waits on this thread too.
+        std::thread::spawn(move || route(&app, claimed));
+    }
+}
+
+/// Event that tells the window an outside answer closed a question card.
+pub const CLI_TASK_ANSWERED_EVENT: &str = "cli-task-question-answered";
+
+/// How often a task waiting on a busy conversation looks again.
+const BUSY_POLL: Duration = Duration::from_millis(400);
+
+fn registry(app: &AppHandle) -> Option<std::sync::Arc<crate::commands::agent_v2::AgentRegistry>> {
+    use tauri::Manager;
+    app.try_state::<std::sync::Arc<crate::commands::agent_v2::AgentRegistry>>()
+        .map(|state| state.inner().clone())
+}
+
+/// Append one line to a task's transcript, and its `--out` copy.
+fn append(inbox: &Inbox, request: &TaskRequest, event: &TaskEvent) {
+    let mirror = request.out_path.as_ref().map(PathBuf::from);
+    match super::inbox::Transcript::open(inbox.transcript_path(&request.id), mirror) {
+        Ok(mut transcript) => {
+            if let Err(error) = transcript.append(event) {
+                crate::logging::log_error("cli.watcher", &format!("task {}: {error}", request.id));
+            }
+        }
+        Err(error) => {
+            crate::logging::log_error("cli.watcher", &format!("task {}: {error}", request.id))
+        }
+    }
+}
+
+/// Close a task that never got a turn, with a reason.
+fn close(inbox: &Inbox, request: &TaskRequest, subtype: ResultKind, error: Option<String>) {
+    super::mirror::close_unstarted_in(inbox, &request.id, subtype, error);
+}
+
+/// Decide what happens to a claimed task, then hand it to the window.
+///
+/// A task that continues a conversation can meet a turn already running there.
+/// This is where its [`Delivery`] is applied, in Rust, against the runtime's own
+/// record of what is running ([`AgentRegistry::is_turn_active`]), rather than
+/// in the window, which used to fail it outright.
+///
+/// [`AgentRegistry::is_turn_active`]: crate::commands::agent_v2::AgentRegistry::is_turn_active
+fn route(app: &AppHandle, request: TaskRequest) {
+    let (Some(thread_id), Some(registry)) = (request.thread_id.clone(), registry(app)) else {
+        return deliver(app, request);
+    };
+    if !registry.is_turn_active(&thread_id) {
+        return deliver(app, request);
+    }
+    let inbox = Inbox::open();
+
+    match request.delivery {
+        Delivery::FailIfBusy => close(
+            &inbox,
+            &request,
+            ResultKind::Error,
+            Some(
+                "That conversation is running a turn, and the task asked not to wait \
+                 (fail_if_busy). Send it again when the turn ends, or use after_turn or into_turn."
+                    .to_string(),
+            ),
+        ),
+
+        Delivery::AfterTurn => {
+            append(&inbox, &request, &TaskEvent::Delivery {
+                outcome: DeliveryOutcome::Queued,
+                thread_id: Some(thread_id.clone()),
+                joined_task: super::mirror::task_for_thread(&thread_id),
+                reason: Some("the conversation is running a turn".to_string()),
+            });
+            loop {
+                std::thread::sleep(BUSY_POLL);
+                if super::cancel::take(&inbox, &request.id) {
+                    close(&inbox, &request, ResultKind::Cancelled, None);
+                    return;
+                }
+                if inbox.outcome(&request.id).is_some() {
+                    return;
+                }
+                if !registry.is_turn_active(&thread_id) {
+                    break;
+                }
+            }
+            deliver(app, request);
+        }
+
+        Delivery::IntoTurn => into_turn(app, &inbox, &registry, request, thread_id),
+    }
+}
+
+/// Give a task to its conversation's running turn, as a mid-turn message.
+///
+/// The task stays open until the turn has read it, then ends: its work
+/// continues in the turn it joined. If that turn ends before reading it, the
+/// message is taken back and the task runs as its own turn, so it is never
+/// left sitting in a queue nobody reads.
+fn into_turn(
+    app: &AppHandle,
+    inbox: &Inbox,
+    registry: &crate::commands::agent_v2::AgentRegistry,
+    request: TaskRequest,
+    thread_id: String,
+) {
+    use crate::agent_runtime::types::InjectedOrigin;
+
+    let text = super::ops::sender::frame_injected(&request.sender, &request.id, &request.prompt);
+    let marker = request.id.clone();
+    let ours = move |message: &crate::agent_runtime::session::QueuedUserMessage| {
+        message.origin == InjectedOrigin::Delegate && message.text.contains(marker.as_str())
+    };
+
+    if let Err(error) = registry.enqueue_with_agent(
+        &thread_id,
+        text,
+        Some(request.prompt.clone()),
+        None,
+        InjectedOrigin::Delegate,
+        None,
+    ) {
+        close(inbox, &request, ResultKind::Error, Some(format!("Aurora could not queue it: {error}")));
+        return;
+    }
+    let joined_task = super::mirror::task_for_thread(&thread_id);
+    append(inbox, &request, &TaskEvent::Delivery {
+        outcome: DeliveryOutcome::IntoTurn,
+        thread_id: Some(thread_id.clone()),
+        joined_task: joined_task.clone(),
+        reason: None,
+    });
+
+    loop {
+        std::thread::sleep(BUSY_POLL);
+        if super::cancel::take(inbox, &request.id) {
+            if registry.withdraw_queued(&thread_id, &ours) > 0 {
+                close(inbox, &request, ResultKind::Cancelled, None);
+            } else {
+                // Already read by the turn: too late to take back.
+                append(inbox, &request, &TaskEvent::Notice {
+                    message: "the running turn had already read it, so it could not be stopped".to_string(),
+                });
+                close(inbox, &request, ResultKind::Success, None);
+            }
+            return;
+        }
+        if !registry.is_queued(&thread_id, &ours) {
+            append(inbox, &request, &TaskEvent::Result {
+                subtype: ResultKind::Success,
+                result: Some(match &joined_task {
+                    Some(joined) => format!("Read by the running turn of task {joined}."),
+                    None => "Read by the running turn.".to_string(),
+                }),
+                error: None,
+                duration_ms: 0,
+                num_turns: 0,
+            });
+            return;
+        }
+        if !registry.is_turn_active(&thread_id) {
+            if registry.withdraw_queued(&thread_id, &ours) > 0 {
+                append(inbox, &request, &TaskEvent::Notice {
+                    message: "the running turn ended before reading it; it runs as its own turn".to_string(),
+                });
+                deliver(app, request);
+            }
+            // Withdrawn by nobody: the turn took it in its last moment, and
+            // the next pass of this loop would see it gone. Either way this
+            // task's ending is written once.
+            else {
+                append(inbox, &request, &TaskEvent::Result {
+                    subtype: ResultKind::Success,
+                    result: Some("Read by the running turn.".to_string()),
+                    error: None,
+                    duration_ms: 0,
+                    num_turns: 0,
+                });
+            }
+            return;
+        }
+    }
+}
+
+/// Hand an outside answer to the `ask_question` call that is waiting for it.
+///
+/// Rust resolves the waiting tool call itself, through the same router the
+/// window's answer goes through, so the model gets the answer whatever the
+/// window is showing. The window is then told, so the card closes with the
+/// same choices instead of waiting for a click that would no longer count.
+fn deliver_answer(app: &AppHandle, inbox: &Inbox, task_id: &str) {
+    let Some(file) = question::take_answer(inbox, task_id) else {
+        return;
+    };
+    let note = |message: String| {
+        crate::logging::log_warn("cli.answer", &format!("task {task_id}: {message}"));
+        if let Some(request) = super::ops::progress::request_of(inbox, task_id) {
+            append(inbox, &request, &TaskEvent::Notice { message });
+        }
+    };
+    let Some(turn_id) = super::mirror::turn_for_task(task_id) else {
+        note("an answer arrived, but the task has no running turn to give it to".to_string());
+        return;
+    };
+    let Some(registry) = registry(app) else {
+        note("an answer arrived, but the agent runtime is not available".to_string());
+        return;
+    };
+    match registry.post_tool_result(&turn_id, &file.tool_use_id, file.content, false) {
+        Ok(()) => {
+            crate::logging::log_info("cli.answer", &format!("task {task_id}: answer delivered"));
+            let _ = app.emit(
+                CLI_TASK_ANSWERED_EVENT,
+                serde_json::json!({
+                    "taskId": task_id,
+                    "turnId": turn_id,
+                    "toolUseId": file.tool_use_id,
+                    "questionIds": file.question_ids,
+                    "result": file.ui_result,
+                }),
+            );
+        }
+        Err(error) => note(format!(
+            "an answer arrived after the question had closed ({error}); it was not used"
+        )),
+    }
+}
+
+/// Send a claimed task back through [`route`].
+///
+/// For the window, when it finds the task's conversation still busy: its own
+/// record of running turns can lag the runtime's by a moment. A short pause
+/// first, so a window that is a beat behind does not bounce the task straight
+/// back.
+#[tauri::command]
+pub async fn cli_task_reroute(app: AppHandle, task_id: String) -> Result<(), String> {
+    let inbox = Inbox::open();
+    let request = inbox
+        .read_request(&inbox.claimed_path(&task_id))
+        .map_err(|error| format!("task {task_id} could not be read: {error}"))?;
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(700));
+        route(&app, request);
+    });
+    Ok(())
+}
+
+/// What stopping a given task means right now.
+///
+/// Three states, three different meanings of "stop", and the files are what
+/// tell them apart. Separated from the acting so the decision can be tested
+/// without an app: the ordering rules here are the whole of the design, and
+/// they are not something to verify by launching a window.
+#[derive(Debug, PartialEq, Eq)]
+enum CancelAction {
+    /// A turn is running under this id. Stop it through the registry.
+    StopTurn(String),
+    /// Still queued. Delete the request and close the transcript.
+    DropQueued,
+    /// Claimed, no turn yet. Leave the marker for `mirror::bind`.
+    Wait,
+    /// Claimed, still open, and no turn came within [`super::cancel::START_GRACE`].
+    /// The turn is not coming: close the task as stopped so it stops reading
+    /// as "running".
+    CloseUnstarted,
+    /// Nothing to stop — it already ended, or the id never existed.
+    Expire,
+}
+
+/// Work out what a cancel means for one task.
+fn decide_cancel(inbox: &Inbox, id: &str) -> CancelAction {
+    // Running. The registry owns the turn, and cancelling it there ends the run
+    // exactly as the window's Stop button does — including the `result` line
+    // the terminal is waiting for, which the mirror writes when the turn
+    // reports back.
+    if let Some(turn_id) = super::mirror::turn_for_task(id) {
+        return CancelAction::StopTurn(turn_id);
+    }
+
+    // Queued. Deleting the request is the cancel: nothing has read it, so
+    // nothing will run.
+    if inbox.task_path(id).exists() {
+        return CancelAction::DropQueued;
+    }
+
+    // Claimed, with no turn yet: the app owns this task and is a moment away
+    // from starting it. `mirror::bind` consumes the marker, because a result
+    // line written here would be overtaken by the turn beginning straight
+    // afterwards. Leave it — unless it has waited longer than any start could
+    // plausibly take.
+    if !super::cancel::is_expired(inbox, id) {
+        return CancelAction::Wait;
+    }
+
+    // The grace is over. A claimed task that never got a `result` line is one
+    // whose turn never started (the window dropped it, or the Aurora that
+    // claimed it is gone). Dropping the marker here used to leave it
+    // "running" forever, with every later `aurora cancel` answering "ok" and
+    // changing nothing. `mirror::close_unstarted` re-checks for a bound turn
+    // under its lock, so a turn that starts at this exact moment still wins.
+    if inbox.claimed_path(id).exists() && inbox.outcome(id).is_none() {
+        CancelAction::CloseUnstarted
+    } else {
+        CancelAction::Expire
+    }
+}
+
+/// Act on every outstanding cancel request.
+///
+/// A cancel left waiting for its turn to start is looked at again once the
+/// grace has passed. Sweeps otherwise run only when a file lands in the
+/// directory, so without this a waiting cancel sat untouched until the next
+/// unrelated dispatch, and the task it named stayed "running".
+fn sweep_cancellations(app: &AppHandle, inbox: &Inbox) {
+    let mut waiting = false;
+    for id in owner::cancels_to_take(inbox) {
+        match decide_cancel(inbox, &id) {
+            CancelAction::Wait => waiting = true,
+
+            CancelAction::Expire => {
+                super::cancel::take(inbox, &id);
+            }
+
+            CancelAction::CloseUnstarted => {
+                if super::cancel::take(inbox, &id) {
+                    super::mirror::close_unstarted_in(
+                        inbox,
+                        &id,
+                        super::task::ResultKind::Cancelled,
+                        None,
+                    );
+                }
+            }
+
+            CancelAction::StopTurn(turn_id) => {
+                // Taking the marker IS the claim. Losing it means another
+                // sweep, or `bind`, got there first and has already acted.
+                if super::cancel::take(inbox, &id) {
+                    cancel_turn(app, &turn_id);
+                }
+            }
+
+            CancelAction::DropQueued => {
+                if !super::cancel::take(inbox, &id) {
+                    continue;
+                }
+                // Read before deleting, for the `--out` path: a caller watching
+                // their own copy of the transcript should see it end too.
+                let out_path = inbox
+                    .read_request(&inbox.task_path(&id))
+                    .ok()
+                    .and_then(|request| request.out_path)
+                    .map(PathBuf::from);
+                let _ = std::fs::remove_file(inbox.task_path(&id));
+                close_as_cancelled(inbox, &id, out_path);
+            }
+        }
+    }
+
+    if waiting {
+        let app = app.clone();
+        let inbox = inbox.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(super::cancel::START_GRACE + SETTLE);
+            sweep_cancellations(&app, &inbox);
+        });
+    }
+}
+
+/// Close every claimed task the previous Aurora left open.
+///
+/// A task is claimed by one Aurora and closed by its turn's ending. If that
+/// Aurora closed or crashed first, nothing ever writes the `result` line and
+/// the task reads as "running" for good (one from 2026-09-04 still did on
+/// 2026-10-28). At start-up no turn of this process exists yet, and only one
+/// Aurora window process runs at a time, so a claimed task with no ending
+/// here belongs to a run that is gone.
+///
+/// The ids are collected by [`install`] before anything in this process can
+/// claim a task, so a task this run claims is never mistaken for a leftover.
+fn close_leftovers(inbox: &Inbox, ids: Vec<String>) {
+    for id in ids {
+        if super::mirror::close_unstarted_in(
+            inbox,
+            &id,
+            super::task::ResultKind::Error,
+            Some("Aurora closed before this task finished".to_string()),
+        ) {
+            crate::logging::log_warn(
+                "cli.watcher",
+                &format!("task {id} was left open by an earlier run; closed it as failed"),
+            );
+        }
+    }
+}
+
+/// Whether this process is the one Aurora advertising presence, i.e. the
+/// first one started. See [`super::presence::hold`].
+fn holds_presence(app: &AppHandle) -> bool {
+    use tauri::Manager;
+    app.try_state::<crate::commands::CliPresence>()
+        .is_some_and(|presence| presence.0.as_ref().is_some_and(|guard| guard.is_single()))
+}
+
+/// Claimed tasks with no ending yet.
+fn open_claimed(inbox: &Inbox) -> Vec<String> {
+    inbox
+        .claimed_ids()
+        .into_iter()
+        // Still running in a native window: not left over.
+        .filter(|id| inbox.outcome(id).is_none() && !owner::held_elsewhere(inbox, id))
+        .collect()
+}
+
+/// Stop a running turn through the runtime registry.
+fn cancel_turn(app: &AppHandle, turn_id: &str) {
+    use tauri::Manager;
+
+    let Some(registry) =
+        app.try_state::<std::sync::Arc<crate::commands::agent_v2::AgentRegistry>>()
+    else {
+        crate::logging::log_error(
+            "cli.cancel",
+            "the agent registry is not available; the turn keeps running",
+        );
+        return;
+    };
+    // `false` means the turn had already ended between the lookup and here.
+    // Not worth reporting: the caller asked for it to stop and it has.
+    registry.cancel(turn_id);
+}
+
+/// Write the closing `result` line for a task that was stopped before it ran.
+fn close_as_cancelled(inbox: &Inbox, id: &str, out_path: Option<PathBuf>) {
+    use super::task::{ResultKind, TaskEvent};
+
+    let Ok(mut transcript) =
+        super::inbox::Transcript::open(inbox.transcript_path(id), out_path)
+    else {
+        return;
+    };
+    let _ = transcript.append(&TaskEvent::Result {
+        subtype: ResultKind::Cancelled,
+        result: None,
+        error: None,
+        // Zero rather than the time since dispatch: nothing ran, and reporting
+        // a duration for work that never started would put a number in every
+        // caller's log that means nothing.
+        duration_ms: 0,
+        num_turns: 0,
+    });
+}
+
+/// Hand a claimed task to the Agent Window, retrying while it boots.
+fn deliver(app: &AppHandle, request: TaskRequest) {
+    for attempt in 0..DELIVERY_ATTEMPTS {
+        if attempt > 0 {
+            std::thread::sleep(DELIVERY_RETRY);
+        }
+        // A global emit rather than a per-window one: the Agent Window may not
+        // exist yet under a known label, and the IDE window ignores this
+        // channel. The frontend acknowledges by acting on it.
+        if app.emit(CLI_TASK_EVENT, &request).is_ok() && frontend_is_up(app) {
+            return;
+        }
+    }
+
+    // Nothing took it. Put the request back so a later Aurora can, rather than
+    // leaving a claimed task that will never run.
+    let inbox = Inbox::open();
+    if let Err(error) = release(&inbox, &request) {
+        crate::logging::log_error(
+            "cli.watcher",
+            &format!("task {} could not be released: {error}", request.id),
+        );
+    } else {
+        crate::logging::log_error(
+            "cli.watcher",
+            &format!(
+                "task {} was not delivered (no Agent Window); it stays queued",
+                request.id
+            ),
+        );
+    }
+}
+
+/// Whether a window exists to have received the event.
+///
+/// `emit` returns `Ok` whether or not anything is listening — it is a
+/// broadcast, not a delivery receipt — so the presence of a webview is the
+/// only signal available here. It is imperfect: a window that exists but has
+/// not finished mounting its listener will read as up. That is why the
+/// frontend's own handler is written to be idempotent, and why an undelivered
+/// task is released rather than dropped.
+fn frontend_is_up(app: &AppHandle) -> bool {
+    use tauri::Manager;
+    !app.webview_windows().is_empty()
+}
+
+/// Return a claimed request to the pending state.
+fn release(inbox: &Inbox, request: &TaskRequest) -> Result<(), super::inbox::InboxError> {
+    let claimed = inbox.claimed_path(&request.id);
+    let pending = inbox.task_path(&request.id);
+    match std::fs::rename(&claimed, &pending) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli_delegate::task::{TaskMode, TaskOrigin, TASK_FORMAT_VERSION};
+
+    fn request(id: &str) -> TaskRequest {
+        TaskRequest {
+            version: TASK_FORMAT_VERSION,
+            id: id.to_string(),
+            created_at: "2026-09-01T14:22:33Z".to_string(),
+            prompt: "do it".to_string(),
+            workspace_path: r"E:\project".to_string(),
+            thread_id: None,
+            provider_id: None,
+            model: None,
+            mode: TaskMode::Agent,
+            out_path: None,
+            origin: TaskOrigin {
+                pid: 1,
+                cwd: None,
+                host: None,
+            },
+            sender: Default::default(),
+            delivery: Default::default(),
+            follows: None,
+        }
+    }
+
+    #[test]
+    fn only_request_files_trigger_a_sweep() {
+        // The transcript lives in this same directory and is appended to on
+        // every agent event. If those appends triggered sweeps, a single busy
+        // task would re-read the directory hundreds of times.
+        assert!(is_request_path(&PathBuf::from(
+            r"C:\tasks\20260901T100000-aaa.task.json"
+        )));
+        assert!(!is_request_path(&PathBuf::from(
+            r"C:\tasks\20260901T100000-aaa.jsonl"
+        )));
+        assert!(!is_request_path(&PathBuf::from(
+            r"C:\tasks\20260901T100000-aaa.claimed.json"
+        )));
+    }
+
+    #[test]
+    fn an_undelivered_task_returns_to_the_queue() {
+        // The cold-start case: claimed by an instance whose window never came
+        // up. Leaving it claimed would mean the task never runs at all.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let inbox = Inbox::at(dir.path());
+        let request = request("20260901T100000-aaa");
+        inbox.write_request(&request).expect("write");
+        inbox.claim(&request.id).expect("claim");
+        assert!(inbox.pending().expect("pending").is_empty());
+
+        release(&inbox, &request).expect("release");
+
+        let pending = inbox.pending().expect("pending");
+        assert_eq!(pending.len(), 1, "the task should be claimable again");
+        assert_eq!(pending[0].id, request.id);
+    }
+
+    #[test]
+    fn releasing_an_unclaimed_task_is_harmless() {
+        // Two paths can reach `release` for one task; the second must not fail.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let inbox = Inbox::at(dir.path());
+        release(&inbox, &request("never-claimed")).expect("release is idempotent");
+    }
+
+    #[test]
+    fn a_cancel_before_the_claim_drops_the_task() {
+        // The common case, and the one that must never run: you dispatched the
+        // wrong thing and stopped it before Aurora picked it up.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let inbox = Inbox::at(dir.path());
+        let request = request("20260901T100000-aaa");
+        inbox.write_request(&request).expect("write");
+        super::super::cancel::request(&inbox, &request.id).expect("cancel");
+
+        assert_eq!(decide_cancel(&inbox, &request.id), CancelAction::DropQueued);
+    }
+
+    #[test]
+    fn a_cancel_between_claim_and_start_waits_for_bind() {
+        // The ordering that forces the whole design. Writing a result line here
+        // would be overtaken by the turn starting a moment later, leaving a
+        // transcript that ends and then keeps going.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let inbox = Inbox::at(dir.path());
+        let request = request("20260901T100000-bbb");
+        inbox.write_request(&request).expect("write");
+        inbox.claim(&request.id).expect("claim");
+        super::super::cancel::request(&inbox, &request.id).expect("cancel");
+
+        assert_eq!(decide_cancel(&inbox, &request.id), CancelAction::Wait);
+        // And the marker survives, so `bind` can consume it.
+        assert!(super::super::cancel::is_requested(&inbox, &request.id));
+    }
+
+    /// Backdate a cancel marker past the start grace.
+    fn age_marker(inbox: &Inbox, id: &str) {
+        let marker = std::fs::OpenOptions::new()
+            .write(true)
+            .open(super::super::cancel::marker_path(inbox, id))
+            .expect("open marker");
+        marker
+            .set_modified(
+                std::time::SystemTime::now()
+                    - super::super::cancel::START_GRACE
+                    - Duration::from_secs(5),
+            )
+            .expect("backdate marker");
+    }
+
+    #[test]
+    fn a_cancel_on_a_claimed_task_whose_turn_never_came_closes_it() {
+        // The 2026-10-28 bug: claimed, no turn ever started, transcript empty.
+        // Once the grace ran out the marker was dropped and the task stayed
+        // "running" forever, however many times `aurora cancel` said "ok".
+        let dir = tempfile::tempdir().expect("tempdir");
+        let inbox = Inbox::at(dir.path());
+        let request = request("20261028T233443-98cef7");
+        inbox.write_request(&request).expect("write");
+        inbox.claim(&request.id).expect("claim");
+        super::super::cancel::request(&inbox, &request.id).expect("cancel");
+        age_marker(&inbox, &request.id);
+
+        assert_eq!(
+            decide_cancel(&inbox, &request.id),
+            CancelAction::CloseUnstarted
+        );
+
+        // And closing it is what the sweep does with that answer.
+        assert!(super::super::mirror::close_unstarted_in(
+            &inbox,
+            &request.id,
+            super::super::task::ResultKind::Cancelled,
+            None,
+        ));
+        assert_eq!(
+            inbox.outcome(&request.id),
+            Some(super::super::task::ResultKind::Cancelled)
+        );
+    }
+
+    #[test]
+    fn a_late_cancel_on_a_finished_task_only_expires() {
+        // A task that already ended keeps its own ending.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let inbox = Inbox::at(dir.path());
+        let request = request("20261028T233443-done01");
+        inbox.write_request(&request).expect("write");
+        inbox.claim(&request.id).expect("claim");
+        close_as_cancelled(&inbox, &request.id, None);
+        super::super::cancel::request(&inbox, &request.id).expect("cancel");
+        age_marker(&inbox, &request.id);
+
+        assert_eq!(decide_cancel(&inbox, &request.id), CancelAction::Expire);
+    }
+
+    #[test]
+    fn start_up_cleanup_picks_only_open_claimed_tasks() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let inbox = Inbox::at(dir.path());
+        let open = request("20260904T051123-97d1c3");
+        let finished = request("20260904T051124-aaaaaa");
+        let queued = request("20260904T051125-bbbbbb");
+        for task in [&open, &finished, &queued] {
+            inbox.write_request(task).expect("write");
+        }
+        inbox.claim(&open.id).expect("claim");
+        inbox.claim(&finished.id).expect("claim");
+        close_as_cancelled(&inbox, &finished.id, None);
+
+        // Queued work has not run yet and must never be closed on start-up.
+        assert_eq!(open_claimed(&inbox), vec![open.id.clone()]);
+
+        close_leftovers(&inbox, open_claimed(&inbox));
+        assert_eq!(
+            inbox.outcome(&open.id),
+            Some(super::super::task::ResultKind::Error)
+        );
+        assert!(inbox.outcome(&queued.id).is_none());
+    }
+
+    #[test]
+    fn closing_an_already_closed_task_writes_nothing() {
+        // `cli_task_fail` runs after every send; for a turn that ran and wrote
+        // its own ending it must stand down, not add a second `result` line.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let inbox = Inbox::at(dir.path());
+        let request = request("20261028T233443-twice1");
+        inbox.write_request(&request).expect("write");
+        inbox.claim(&request.id).expect("claim");
+        close_as_cancelled(&inbox, &request.id, None);
+
+        assert!(!super::super::mirror::close_unstarted_in(
+            &inbox,
+            &request.id,
+            super::super::task::ResultKind::Error,
+            Some("late".to_string()),
+        ));
+        let body = std::fs::read_to_string(inbox.transcript_path(&request.id)).expect("read");
+        assert_eq!(body.lines().count(), 1);
+    }
+
+    #[test]
+    fn a_cancel_for_a_task_that_never_existed_expires() {
+        // Otherwise it is reconsidered on every sweep for the life of the app.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let inbox = Inbox::at(dir.path());
+        std::fs::create_dir_all(inbox.dir()).expect("create");
+        assert_eq!(decide_cancel(&inbox, "never-existed"), CancelAction::Expire);
+    }
+
+    #[test]
+    fn dropping_a_queued_task_closes_its_transcript() {
+        // A terminal is already following this file. Deleting the request
+        // without closing it leaves that follower waiting on a file that will
+        // never grow again.
+        use super::super::task::{ResultKind, TaskEvent};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let inbox = Inbox::at(dir.path());
+        let request = request("20260901T100000-ccc");
+        inbox.write_request(&request).expect("write");
+
+        close_as_cancelled(&inbox, &request.id, None);
+
+        let body = std::fs::read_to_string(inbox.transcript_path(&request.id)).expect("read");
+        let last: TaskEvent = serde_json::from_str(body.lines().last().expect("a line"))
+            .expect("the last line parses");
+        assert!(matches!(
+            last,
+            TaskEvent::Result {
+                subtype: ResultKind::Cancelled,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_cancel_marker_is_noticed_by_the_watcher() {
+        // The event filter decides whether a cancel ever reaches a sweep. A
+        // marker that does not match is a stop request that silently does
+        // nothing until the next unrelated dispatch.
+        assert!(is_cancel_path(&PathBuf::from(
+            r"C:\tasks\20260901T100000-aaa.cancel"
+        )));
+        assert!(!is_cancel_path(&PathBuf::from(
+            r"C:\tasks\20260901T100000-aaa.task.json"
+        )));
+    }
+
+    #[test]
+    fn the_event_name_is_distinct_from_the_launcher_channel() {
+        // `cli-open` means "open this folder" and the IDE window acts on it.
+        // Sharing a channel would have each window running the other's intent.
+        assert_ne!(CLI_TASK_EVENT, "cli-open");
+    }
+}

@@ -1,0 +1,16 @@
+{
+  "name": "aurora-link",
+  "version": "0.2.1",
+  "description": "Drive Aurora from Claude Code: send tasks or continue a conversation, check, answer and stop them, and get woken when each one finishes or asks something",
+  "author": { "name": "Aurora Labs" },
+  "license": "MIT",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "auroraPath": {
+      "type": "string",
+      "title": "Aurora program",
+      "description": "Path to aurora.exe. Aurora fills this in when it installs the mod; `aurora` uses the one on PATH.",
+      "default": "aurora"
+    }
+  }
+}

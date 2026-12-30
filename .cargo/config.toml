@@ -1,0 +1,4 @@
+# Chromium for the browser tab (the official CEF 158.0.7 "minimal" build), unpacked
+# into third-party/cef. It is not in the repository.
+[env]
+CEF_PATH = { value = "third-party/cef", relative = true }

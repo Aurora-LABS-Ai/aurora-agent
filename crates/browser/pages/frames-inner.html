@@ -1,0 +1,19 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Inner</title>
+<style>
+  body { margin: 0; padding: 8px; font: 16px system-ui, sans-serif; background: #eee; color: #111; }
+  iframe { display: block; width: 300px; height: 70px; margin-left: 40px; }
+</style>
+<p><label>Card name <input id="card"></label> <input type="password" id="pass" value="frame-s3cret" aria-label="Code"></p>
+<p><button id="pay">Pay now</button></p>
+<p id="echo"></p>
+<p id="secret"></p>
+<p id="keys"></p>
+<iframe title="deep" src="http://127.0.0.1:PORT/deep"></iframe>
+<script>
+  secret.textContent = "echo " + pass.value;
+  keys.textContent = "passkeys refused " + String(CredentialsContainer.prototype.get).includes("passkey-refused");
+  card.addEventListener("input", () => echo.textContent = "named " + card.value);
+  pay.onclick = () => pay.textContent = "Paid";
+</script>

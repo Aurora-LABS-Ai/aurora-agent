@@ -1,0 +1,52 @@
+# Builds the installer and puts it on the Releases page.
+#
+# Raise the version in app/Cargo.toml, describe it in CHANGELOG.md, then push a tag:
+#   git tag v1.0.0 && git push origin v1.0.0
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  installer:
+    runs-on: windows-2022
+    timeout-minutes: 180
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: always
+      RUSTFLAGS: -C linker=rust-lld
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: The tag is the program's version
+        shell: pwsh
+        run: |
+          $version = (Select-String app/Cargo.toml -Pattern '^version\s*=\s*"(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if ("v$version" -ne $env:TAG) { throw "the tag is $env:TAG, app/Cargo.toml says $version" }
+          "VERSION=$version" >> $env:GITHUB_ENV
+
+      - name: Build the program and its installer
+        shell: pwsh
+        env:
+          ANTIGRAVITY_CLIENT_SECRET: ${{ secrets.ANTIGRAVITY_CLIENT_SECRET }}
+        # A short folder: Chromium's own build breaks on Windows' 260 characters.
+        run: ./scripts/build-installer.ps1 -BuildFolder C:\b
+
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $setup = "dist/Aurora-Agent-Setup-$env:VERSION.exe"
+          $sum = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
+          $all = (Get-Content CHANGELOG.md -Raw) -replace "`r", ''
+          $about = [regex]::Match($all, "(?ms)^## $([regex]::Escape($env:VERSION))\n(.*?)(?=^## |\z)").Groups[1].Value.Trim()
+          if (-not $about) { throw "CHANGELOG.md says nothing about $env:VERSION" }
+          Set-Content notes.md "$about`n`nSHA-256 of the installer: ``$sum``"
+          gh release create $env:TAG $setup --title "Aurora Agent $env:VERSION" --notes-file notes.md --verify-tag
+          if ($LASTEXITCODE) { throw 'the release was not published' }

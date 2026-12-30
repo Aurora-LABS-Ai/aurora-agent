@@ -1,0 +1,33 @@
+{
+  "providerId": "codex",
+  "model": "gpt-5.5",
+  "providerConfig": {
+    "providerId": "codex",
+    "providerType": "codex",
+    "baseUrl": "https://codex.example.invalid/v1",
+    "apiKey": "sk-codex",
+    "model": "gpt-5.5",
+    "customParams": {
+      "keep": 1,
+      "service_tier": "priority"
+    },
+    "supportsThinking": true,
+    "reasoning": {
+      "enabled": true,
+      "control": "effort",
+      "effort": "xhigh",
+      "requestMode": "auto",
+      "replay": "auto"
+    },
+    "supportsVision": false,
+    "toolImagesInResult": false,
+    "contextWindow": 128000,
+    "maxOutputTokens": 16384
+  },
+  "temperature": null,
+  "maxOutputTokens": 16384,
+  "contextWindow": 128000,
+  "thinkingEnabled": true,
+  "thinkingBudgetTokens": null,
+  "compactionProviderConfig": null
+}

@@ -1,0 +1,83 @@
+[package]
+name = "aurora-window"
+# The version of Aurora Agent: the installer, About and Windows say this one.
+version = "1.0.0"
+edition = "2021"
+publish = false
+
+# What a person opens: `aurora_app.dll`, renamed to stand beside Chromium's
+# bootstrap, which is renamed the same. The other form is for `main.rs` and the tests.
+[lib]
+name = "aurora_app"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "aurora-window"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+async-channel = "2"
+# The engine's Claude Code functions, which have no command (guarded_host),
+# and the runtime they run on. The same build the engine link uses.
+aurora = { path = "../engine", default-features = false, features = ["cpu-only"] }
+tokio = { version = "1", features = ["rt"] }
+aurora-browser = { path = "../crates/browser" }
+aurora-save-gate = { path = "../crates/save-gate" }
+chrono = { version = "0.4", features = ["clock"] }
+aurora-canvas = { path = "../crates/canvas" }
+aurora-chat-model = { path = "../crates/chat-model" }
+aurora-chat-surface = { path = "../crates/chat-surface" }
+aurora-composer = { path = "../crates/composer" }
+aurora-editor = { path = "../crates/editor" }
+aurora-engine-link = { path = "../crates/engine-link" }
+aurora-gallery = { path = "../crates/gallery" }
+aurora-host = { path = "../crates/host" }
+aurora-mini = { path = "../crates/mini" }
+aurora-models = { path = "../crates/models" }
+aurora-panels = { path = "../crates/panels" }
+aurora-plugins = { path = "../crates/plugins" }
+aurora-providers = { path = "../crates/providers" }
+aurora-settings = { path = "../crates/settings" }
+aurora-theme = { path = "../crates/theme" }
+aurora-transcript = { path = "../crates/transcript" }
+aurora-ui = { path = "../crates/ui" }
+gpui-kit = { version = "=1.1.0", features = ["syntect"] }
+gpui-webview = "=1.1.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+# The phone tab hands over its screenshot as text.
+base64 = "0.22"
+# `gpui_webview::WebView::build` takes a `wry::WebViewBuilder`.
+wry = "0.57.3"
+
+[dev-dependencies]
+# Made-up folders for `os_integration/tests.rs`.
+tempfile = "3"
+# The engine's folder names, for `tests/overfull.rs`.
+sha2 = "0.10"
+# Reads the made-up settings database of `tests/settings_untouched.rs`.
+rusqlite = { version = "0.38", features = ["bundled"] }
+# Made-up providers for the tests of `pick.rs`.
+aurora-models = { path = "../crates/models", features = ["sample"] }
+# Waits for the engine link in `tests/engine_turns.rs`.
+pollster = "0.4"
+# Makes the made-up picture of `tests/retry_safety.rs`.
+image = { version = "0.25", default-features = false, features = ["png"] }
+# Headless windows that take real key events (`src/key_tests.rs`).
+gpui-kit = { version = "=1.1.0", features = ["syntect", "test-support"] }
+
+[target.'cfg(windows)'.dependencies]
+# The window's own handle, to ask Windows whether this window is in front.
+raw-window-handle = "0.6"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_HiDpi",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Shell",
+] }
+# The `aurora` command and Explorer's menu (`os_integration.rs`).
+winreg = "0.55"

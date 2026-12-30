@@ -1,0 +1,25 @@
+[package]
+name = "aurora-panels"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+aurora-host = { path = "../host" }
+aurora-theme = { path = "../theme" }
+aurora-ui = { path = "../ui" }
+aurora-transcript = { path = "../transcript" }
+aurora-chat-model = { path = "../chat-model" }
+gpui-kit = "=1.1.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+alacritty_terminal = { version = "0.26", default-features = false }
+parking_lot = "0.12"
+async-channel = "2"
+# The Phone tab's frames (JPEG) and device skin (PNG).
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+time = { version = "0.3", features = ["parsing", "formatting", "local-offset"] }
+
+[dev-dependencies]
+gpui-kit = { version = "=1.1.0", features = ["test-support"] }

@@ -1,0 +1,11 @@
+[package]
+name = "aurora-host"
+version = "0.1.0"
+edition = "2021"
+license-file = "../../LICENSE"
+publish = false
+
+[dependencies]
+async-channel = "2"
+async-trait = "0.1"
+serde_json = { version = "1", features = ["preserve_order"] }

@@ -1,0 +1,17 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Long page</title>
+<style>
+  body { margin: 0; font: 15px/1.5 system-ui, sans-serif; background: #fff; color: #111; }
+  article { display: grid; grid-template-columns: 90px 1fr; gap: 12px; padding: 10px 16px; border-bottom: 1px solid #ddd; }
+  i { border-radius: 6px; }
+</style>
+<main id="all"></main>
+<script>
+  const words = "the quick brown fox jumps over the lazy dog near a quiet river bank while nobody watches it go ".repeat(3);
+  for (let n = 0; n < 600; n++) {
+    const row = document.createElement("article");
+    row.innerHTML = `<i style="background: hsl(${(n * 37) % 360} 55% 60%)"></i><div><b>Entry ${n}</b><br>${words}</div>`;
+    all.append(row);
+  }
+</script>

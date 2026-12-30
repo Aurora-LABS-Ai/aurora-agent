@@ -1,0 +1,21 @@
+[package]
+name = "quantum-speech"
+version = "0.1.0"
+edition = "2024"
+description = "Speech to text for Agent Studio voice. Runs on any PC's processor."
+publish = false
+
+[[bin]]
+name = "quantum-speech"
+path = "src/main.rs"
+
+[dependencies]
+gemm = "0.19"
+mimalloc = { version = "0.1", default-features = false }
+rayon = "1"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"

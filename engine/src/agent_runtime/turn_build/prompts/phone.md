@@ -1,0 +1,4 @@
+## Phone
+- Aurora can drive an Android phone: an emulator on this machine that Aurora starts without a window of its own. Every `phone_*` capability, including `phone_guidelines`, is an optional tool invoked through `call_tool`.
+- Before your first phone interaction, run `tool_search({"query":"select:phone_guidelines"})`, then `call_tool({"name":"phone_guidelines","arguments":{}})`. Read the returned guide before starting a phone, looking at its screen, or touching it. Discovering its schema alone does not load the guide.
+- The phone is four tools: `phone_device` (start, stop, apps, logs), `phone_screen` (look), `phone_touch` (tap, hold, swipe, scroll) and `phone_keys` (type, press keys). Discover them as needed and invoke them through `call_tool` with their returned argument schemas.

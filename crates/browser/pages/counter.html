@@ -1,0 +1,50 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Hidden window test</title>
+<style>
+  body { margin: 0; font: 16px system-ui, sans-serif; background: #fff; color: #111; }
+  /* 24 squares, 10px each: the counter in binary, read back from screenshots. */
+  #bits { display: flex; height: 10px; }
+  #bits i { width: 10px; height: 10px; background: #fff; }
+  #bits i.on { background: #000; }
+  main { padding: 12px 16px; }
+  #count { font-size: 40px; font-variant-numeric: tabular-nums; }
+  button, input { font: inherit; padding: 6px 12px; margin-right: 8px; }
+  #spacer { height: 1600px; background: repeating-linear-gradient(#eee 0 40px, #fff 40px 80px); }
+</style>
+<div id="bits"></div>
+<main>
+  <div>Ticks since load (one every 100 ms)</div>
+  <div id="count">0</div>
+  <p><button id="go">Go</button><input id="field" placeholder="type here"><span id="said">nothing yet</span></p>
+  <p id="later">waiting</p>
+</main>
+<div id="spacer"></div>
+<script>
+  const bits = document.getElementById("bits");
+  for (let i = 0; i < 24; i++) bits.append(document.createElement("i"));
+  window.ticks = 0;
+  window.frames_drawn = 0;
+  window.longest_gap = 0;
+  window.clicks = 0;
+  let last = performance.now();
+  setInterval(() => {
+    const now = performance.now();
+    window.longest_gap = Math.max(window.longest_gap, now - last);
+    last = now;
+    window.ticks++;
+    document.getElementById("count").textContent = window.ticks;
+    [...bits.children].forEach((b, i) => b.classList.toggle("on", (window.ticks >> i) & 1));
+  }, 100);
+  const frame = () => { window.frames_drawn++; requestAnimationFrame(frame); };
+  requestAnimationFrame(frame);
+  document.getElementById("go").addEventListener("click", () => {
+    window.clicks++;
+    console.log("clicked " + window.clicks);
+    document.getElementById("later").textContent = "working";
+    setTimeout(() => (document.getElementById("later").textContent = "done " + window.clicks), 700);
+  });
+  document.getElementById("field").addEventListener("input", (e) => {
+    document.getElementById("said").textContent = e.target.value;
+  });
+</script>

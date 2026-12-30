@@ -1,0 +1,115 @@
+Aurora Agent License, version 1.0
+
+Copyright (c) 2026 Aurora Labs
+
+
+In short (the terms below are what counts):
+
+  - Use it for free, at home or at work, and change it any way you like.
+  - What you make with it is yours, and you may sell that.
+  - Aurora Agent itself, changed or not, may not become a product or a paid
+    service without an agreement with Aurora Labs.
+
+
+1. Words used here
+
+   "The Software" is Aurora Agent: its source code, its documentation and the
+   programs built from it, whole or in part.
+
+   "A Changed Version" is anything that contains the Software or is made from
+   it, whole or in part.
+
+   "You" is the person or organization using these terms, including every
+   organization that controls it, is controlled by it, or is under common
+   control with it.
+
+
+2. What you may do
+
+   Aurora Labs gives you, free of charge, a worldwide, non-exclusive permission
+   under its copyrights, and under the patents it can license that the Software
+   would otherwise infringe, to:
+
+   (a) use the Software for any purpose section 3 does not exclude. This
+       includes the everyday work of a company, a freelancer or a public body,
+       and being paid for work in which you use the Software;
+
+   (b) read, copy and change the Software, and make Changed Versions; and
+
+   (c) give the Software or a Changed Version to others free of charge, under
+       the conditions of section 4.
+
+
+3. What needs an agreement first
+
+   Without a written agreement with Aurora Labs, you may not:
+
+   (a) sell, rent, lease or sublicense the Software or a Changed Version, or
+       ask for payment for access to it or for its features;
+
+   (b) offer the Software or a Changed Version as a product or a service of a
+       business, under any name, or make it a part of one. This also applies
+       when that product or service, or a part of it, is free of charge; or
+
+   (c) let others use the Software or a Changed Version as a hosted or managed
+       service, other than the people who work in your own organization.
+
+   To make such an agreement, contact Aurora Labs through
+   https://github.com/Aurora-LABS-Ai.
+
+
+4. When you give it to others
+
+   Whoever receives the Software or a Changed Version from you must receive it
+   under this license, with a copy of this license and of the copyright notice
+   above. A Changed Version must say clearly that it was changed and that it
+   does not come from Aurora Labs.
+
+
+5. What you make with it
+
+   Code, documents and other results that you make by using the Software belong
+   to you as far as Aurora Labs is concerned. This license puts no condition on
+   them, and you may sell them. This does not cover the Software itself or a
+   Changed Version.
+
+
+6. Contributions
+
+   When you send a change to Aurora Labs to be included in the Software, you
+   keep your copyright in it. You give Aurora Labs a perpetual, worldwide,
+   irrevocable, royalty-free permission to use, change, publish and license that
+   change, under this license or any other terms, including commercial ones. You
+   confirm that you have the right to do so.
+
+
+7. Names
+
+   This license gives no right to use the names or logos "Aurora", "Aurora
+   Agent" or "Aurora Labs", except to say truthfully where the Software comes
+   from.
+
+
+8. Parts made by others
+
+   The Software contains and uses parts made by others: libraries, fonts, icons
+   and programs. Their own licenses apply to those parts, and nothing here takes
+   away a right those licenses give you.
+
+
+9. When you break these terms
+
+   Your permission ends if you break these terms. It comes back if you stop and
+   put things right within 30 days after Aurora Labs tells you about it, or
+   after you notice it yourself, if that is earlier. This applies to the first
+   time only.
+
+
+10. No warranty
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. AS FAR AS THE LAW
+   ALLOWS, AURORA LABS AND THE CONTRIBUTORS ARE NOT LIABLE FOR ANY CLAIM,
+   DAMAGES OR OTHER LIABILITY, WHETHER IN CONTRACT, TORT OR OTHERWISE, ARISING
+   FROM THE SOFTWARE OR ITS USE.

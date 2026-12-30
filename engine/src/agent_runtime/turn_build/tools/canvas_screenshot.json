@@ -1,0 +1,29 @@
+{
+  "type": "function",
+  "function": {
+    "name": "canvas_screenshot",
+    "description": "See a saved Canvas artifact as the user sees it: Aurora draws it off screen, exactly as the Canvas panel renders it with the current theme, and returns a picture of the whole canvas. Nothing on the user's screen moves.\n\nUse it after present_artifact to check a react, html, svg or mermaid canvas you made — layout, spacing, overflow, colours, empty states, a chart that did not draw — instead of assuming the source renders the way you meant. Fix what you see with present_artifact patches, then look again if the change was visual.\n\nA tall canvas comes back in up to four parts, top to bottom. If the canvas crashed while running, the result says so. Markdown and report artifacts are text, not a drawing; read them with read_artifact instead.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "artifactId": {
+          "type": "string",
+          "description": "The artifact to look at, from an earlier present_artifact result."
+        },
+        "versionTag": {
+          "type": "string",
+          "description": "Saved version such as v2. Defaults to the latest version."
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 320,
+          "maximum": 1600,
+          "description": "Width to draw it at, in CSS pixels. Defaults to 900, about the Canvas panel's width. Use 390 to check a narrow layout."
+        }
+      },
+      "required": [
+        "artifactId"
+      ]
+    }
+  }
+}

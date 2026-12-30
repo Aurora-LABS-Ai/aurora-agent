@@ -1,0 +1,25 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Act test</title>
+<style>
+  body { margin: 0; padding: 16px; font: 16px system-ui, sans-serif; background: #fff; color: #111; }
+  #box { width: 60px; height: 60px; background: #36c; animation: slide 1s linear infinite alternate; }
+  @keyframes slide { to { transform: translateX(300px); } }
+  #card { display: inline-block; padding: 8px 14px; background: #ddd; }
+  #bin { display: inline-block; width: 160px; height: 40px; border: 2px dashed #999; vertical-align: middle; }
+  iframe { display: block; width: 400px; height: 80px; }
+</style>
+<p><label>Email <input id="email"></label> <button id="save">Save draft</button> <button id="saveall">Save</button></p>
+<p><span id="card" role="button" draggable="true">Card one</span> <span id="bin" role="region" aria-label="Done pile"></span></p>
+<iframe title="inner" srcdoc="<button onclick='parent.did.push(`inside`)'>Inside the frame</button>"></iframe>
+<p><a href="about:blank#more" target="_blank">More in a new window</a> <input type="file" id="pick"></p>
+<div id="box"></div>
+<script>
+  window.did = [];
+  save.onclick = () => did.push("draft");
+  saveall.onclick = () => did.push("save");
+  card.addEventListener("dragstart", (e) => e.dataTransfer.setData("text/plain", "card"));
+  bin.addEventListener("dragover", (e) => e.preventDefault());
+  bin.addEventListener("drop", (e) => { e.preventDefault(); did.push("dropped " + e.dataTransfer.getData("text/plain")); });
+  pick.addEventListener("change", () => did.push("picked " + pick.files[0].name));
+</script>

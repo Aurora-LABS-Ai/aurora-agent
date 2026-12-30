@@ -1,0 +1,44 @@
+# Aurora Agent: one workspace, one list of versions (Cargo.lock), one build folder.
+#
+#   app/       the window a person opens
+#   engine/    chats, models, tools, the terminal, the `aurora` command
+#   crates/    the parts the window is made of
+[workspace]
+resolver = "2"
+members = ["app", "engine", "crates/*"]
+# A small program of its own, built rarely and with its own versions; the finished
+# file is in engine/binaries.
+exclude = ["crates/quantum-speech"]
+# `cargo build` and `cargo run` without a name mean the window.
+default-members = ["app"]
+
+[profile.dev]
+debug = "line-tables-only"
+
+# The interface library and the engine's dependencies are unusable unoptimised.
+# They compile once.
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+# Decoding pictures and drawing a terminal are slow otherwise.
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+[profile.dev.package.alacritty_terminal]
+opt-level = 3
+[profile.dev.package.vte]
+opt-level = 3
+
+# What people get: the window and the `aurora` command, built together so that what
+# they share is compiled once. After the first time only what changed is built again.
+[profile.release]
+codegen-units = 16
+lto = false
+incremental = true
+debug = false

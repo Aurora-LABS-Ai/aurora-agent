@@ -1,0 +1,14 @@
+[package]
+name = "aurora-voice"
+version = "0.1.0"
+edition = "2021"
+license-file = "../../LICENSE"
+publish = false
+
+[dependencies]
+aurora-chat-model = { path = "../chat-model" }
+base64 = "0.22"
+# Microphone and playback (Apache-2.0, no network, no telemetry).
+cpal = "0.18"
+regex = "1"
+serde_json = { version = "1", features = ["preserve_order"] }

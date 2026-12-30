@@ -1,0 +1,22 @@
+[package]
+name = "aurora-models"
+version = "0.1.0"
+edition = "2021"
+license-file = "../../LICENSE"
+publish = false
+
+[lib]
+name = "aurora_models"
+
+[features]
+# Made-up providers in a FakeHost, for examples and tests.
+sample = []
+
+# No GPUI here on purpose: the composer and the providers page both use this.
+[dependencies]
+aurora-host = { path = "../host" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+async-channel = "2"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+uuid = { version = "1", features = ["v4"] }

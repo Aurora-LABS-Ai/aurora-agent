@@ -1,0 +1,24 @@
+# Every test of the window and the engine. Started by hand: it takes long.
+name: Tests
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: windows-2022
+    timeout-minutes: 240
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_TARGET_DIR: C:\t
+      RUST_MIN_STACK: "67108864"
+      RUSTFLAGS: -C linker=rust-lld
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test
+        shell: pwsh
+        run: cargo test --workspace --locked --lib --tests --no-fail-fast

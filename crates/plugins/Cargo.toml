@@ -1,0 +1,17 @@
+[package]
+name = "aurora-plugins"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+gpui-kit = { version = "=1.1.0", features = ["syntect"] }
+aurora-theme = { path = "../theme" }
+aurora-ui = { path = "../ui" }
+aurora-host = { path = "../host" }
+async-channel = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[dev-dependencies]
+gpui-kit = { version = "=1.1.0", features = ["syntect", "test-support"] }

@@ -1,0 +1,5 @@
+{
+  "name": "aurora",
+  "owner": { "name": "Aurora Labs" },
+  "plugins": [{ "name": "aurora-link", "source": "./aurora-link" }]
+}

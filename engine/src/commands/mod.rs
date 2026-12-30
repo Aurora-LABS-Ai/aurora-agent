@@ -1,0 +1,1530 @@
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+
+// The process tests below start a hidden `cmd`.
+#[cfg(all(test, target_os = "windows"))]
+use std::os::windows::process::CommandExt;
+#[cfg(all(test, target_os = "windows"))]
+const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+// The request/response types keep their old `commands::` paths; the helpers
+// are imported for the tests below, which still live in this file.
+pub use crate::workspace::ripgrep::{RipgrepSearchRequest, RipgrepSearchResponse};
+#[cfg(test)]
+use crate::workspace::ripgrep::{absolutize_rg_path, parse_glob_patterns, PendingContext};
+
+pub mod agent_v2;
+pub mod agent_v2_permissions;
+pub mod ark;
+pub mod artifacts;
+pub mod browser;
+pub mod chat;
+/// The Memory page — reading and editing what Aurora remembers about the user.
+pub use crate::chat_memory::commands as chat_memory;
+pub mod chat_gallery;
+pub mod chat_video;
+/// Settings → Agent → Claude Code: installing Aurora's `aurora-link` mod.
+pub mod claude_code_link;
+pub mod image_direct;
+pub use crate::tools::image::provider_commands as image_providers;
+pub use crate::api::antigravity::commands as antigravity;
+pub mod checkpoints;
+pub use crate::api::claude_code::commands as claude_code;
+pub use crate::api::verda::commands as verda;
+pub use crate::code_index::commands as code_index;
+pub use crate::api::codex::commands as codex;
+pub use crate::api::commandcode::commands as commandcode;
+/// Test-only: fails the build if a main-thread command waits on the database.
+#[cfg(test)]
+mod command_thread_safety;
+pub mod cursor;
+pub use crate::api::deepseek_balance as deepseek;
+pub use crate::tools::diagnostics::commands as diagnostics;
+/// The editing commands ([`crate::workspace::edit`]) plus opening a file in the
+/// IDE window ([`ide_window`]), under the path `lib.rs` registers them by.
+pub mod editor_ops {
+    pub use super::ide_window::*;
+    pub use crate::workspace::edit::*;
+}
+pub mod ide_window;
+pub mod fonts;
+pub use crate::workspace::git;
+pub mod icon_themes;
+pub use crate::api::kenari::commands as kenari;
+pub use crate::api::local_providers;
+pub use crate::api::minimax::commands as minimax;
+pub use crate::api::modal;
+pub use crate::api::opencode;
+pub use crate::plans::commands as plans;
+pub mod conversation_stats;
+pub mod project_stats;
+pub mod prompt_refine;
+pub mod read_aloud;
+pub use crate::api::provider_catalog;
+pub use crate::api::provider_kernel;
+pub use crate::api::provider_models;
+pub use crate::api::provider_test;
+pub mod settings;
+pub mod shell_profiles;
+pub mod speech;
+pub mod starter_prompts;
+pub mod speech_stream;
+pub mod state;
+pub use crate::process::tree as terminal;
+pub mod terminal_pty;
+/// The Phone tab's live picture on a binary channel (window only).
+pub mod phone_panel;
+pub mod themes;
+pub mod threads;
+pub use crate::agent_runtime::title_maker;
+pub use crate::services::token_commands as tokens;
+pub use crate::tools::shell_editor_todo::todo_commands as todos;
+pub mod typing_assist;
+pub mod undo_redo;
+pub mod usage_stats;
+pub mod web_host;
+
+pub use crate::websearch::request::{
+    aurora_websearch_with, AuroraWebSearchRequest, AuroraWebSearchResponse,
+};
+pub use crate::workspace::FileEntry;
+// The command-stream ledger and runner keep their `commands::` paths.
+pub use crate::process::streams::*;
+
+// Shell commands for the window. The work is in [`crate::process::streams`].
+
+#[tauri::command]
+pub fn shell_background_processes() -> Vec<BackgroundProcessRow> {
+    crate::process::streams::shell_background_processes()
+}
+
+/// Execute a shell command with optional shell profile.
+#[tauri::command]
+pub async fn execute_command(
+    command: String,
+    cwd: Option<String>,
+    shell: Option<String>,
+    timeout_ms: Option<u64>,
+) -> Result<CommandOutput, String> {
+    crate::process::streams::execute_command(command, cwd, shell, timeout_ms).await
+}
+
+#[tauri::command]
+pub fn cancel_command_stream(
+    request_id: String,
+    reason: Option<String>,
+) -> Result<CommandStopOutcome, String> {
+    crate::process::streams::cancel_command_stream(request_id, reason)
+}
+
+/// Async because the hand-off writes the run into its project's list on disk,
+/// and a sync command runs on the window's main thread.
+#[tauri::command]
+pub async fn detach_command_stream(
+    app: tauri::AppHandle,
+    request_id: String,
+) -> Result<Option<String>, String> {
+    let events: crate::host_events::Events = Arc::new(app);
+    tokio::task::spawn_blocking(move || {
+        crate::process::streams::detach_command_stream(Some(&events), request_id)
+    })
+    .await
+    .map_err(|e| format!("detach task failed: {e}"))?
+}
+
+/// One project's background runs, the list under its composer.
+#[tauri::command]
+pub async fn shell_background_runs(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<crate::agent_runtime::host::AgentRegistry>>,
+    workspace_root: Option<String>,
+) -> Result<crate::process::background_runs::ProjectRuns, String> {
+    crate::host_commands::shell::list_background_runs(state.inner().clone(), Arc::new(app), workspace_root)
+        .await
+}
+
+/// Remove a finished run from its project's list.
+#[tauri::command]
+pub async fn shell_background_run_dismiss(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<crate::agent_runtime::host::AgentRegistry>>,
+    workspace_root: Option<String>,
+    process_id: String,
+) -> Result<(), String> {
+    crate::host_commands::shell::dismiss_background_run(
+        state.inner().clone(),
+        Arc::new(app),
+        workspace_root,
+        process_id,
+    )
+    .await
+}
+
+/// Run a command and stream its output to the window as `shell-stream-*`.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn execute_command_stream(
+    app: tauri::AppHandle,
+    request_id: String,
+    command: String,
+    cwd: Option<String>,
+    shell: Option<String>,
+    timeout_ms: Option<u64>,
+    log_path: Option<String>,
+    keep_stdin_open: Option<bool>,
+) -> Result<CommandOutput, String> {
+    crate::process::streams::execute_command_stream(
+        std::sync::Arc::new(app),
+        request_id,
+        command,
+        cwd,
+        shell,
+        timeout_ms,
+        log_path,
+        keep_stdin_open,
+    )
+    .await
+}
+
+pub use crate::host_commands::system::SystemInfo;
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StructuredDocumentValidationRequest {
+    pub content: String,
+    pub format: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StructuredDocumentValidationResponse {
+    pub column: Option<usize>,
+    pub error: Option<String>,
+    pub line: Option<usize>,
+    pub valid: bool,
+}
+
+fn offset_to_line_column(content: &str, offset: usize) -> (usize, usize) {
+    let mut line = 1usize;
+    let mut column = 1usize;
+
+    for character in content[..offset.min(content.len())].chars() {
+        if character == '\n' {
+            line += 1;
+            column = 1;
+        } else {
+            column += 1;
+        }
+    }
+
+    (line, column)
+}
+
+#[tauri::command]
+pub async fn validate_structured_document(
+    request: StructuredDocumentValidationRequest,
+) -> Result<StructuredDocumentValidationResponse, String> {
+    let format = request.format.to_lowercase();
+
+    match format.as_str() {
+        "json" => match serde_json::from_str::<serde_json::Value>(&request.content) {
+            Ok(_) => Ok(StructuredDocumentValidationResponse {
+                column: None,
+                error: None,
+                line: None,
+                valid: true,
+            }),
+            Err(error) => Ok(StructuredDocumentValidationResponse {
+                column: Some(error.column()),
+                error: Some(error.to_string()),
+                line: Some(error.line()),
+                valid: false,
+            }),
+        },
+        "yaml" | "yml" => match serde_yaml::from_str::<serde_yaml::Value>(&request.content) {
+            Ok(_) => Ok(StructuredDocumentValidationResponse {
+                column: None,
+                error: None,
+                line: None,
+                valid: true,
+            }),
+            Err(error) => {
+                let location = error.location();
+                Ok(StructuredDocumentValidationResponse {
+                    column: location.as_ref().map(|value| value.column()),
+                    error: Some(error.to_string()),
+                    line: location.as_ref().map(|value| value.line()),
+                    valid: false,
+                })
+            }
+        },
+        "toml" => match toml::from_str::<toml::Value>(&request.content) {
+            Ok(_) => Ok(StructuredDocumentValidationResponse {
+                column: None,
+                error: None,
+                line: None,
+                valid: true,
+            }),
+            Err(error) => {
+                let (line, column) = error
+                    .span()
+                    .map(|span| offset_to_line_column(&request.content, span.start))
+                    .unwrap_or((1, 1));
+
+                Ok(StructuredDocumentValidationResponse {
+                    column: Some(column),
+                    error: Some(error.to_string()),
+                    line: Some(line),
+                    valid: false,
+                })
+            }
+        },
+        _ => Err(format!(
+            "Unsupported structured document format: {}",
+            request.format
+        )),
+    }
+}
+
+/// Ripgrep search for the window. The search itself is
+/// [`crate::workspace::ripgrep`].
+#[tauri::command]
+pub async fn ripgrep_search(
+    request: RipgrepSearchRequest,
+) -> Result<RipgrepSearchResponse, String> {
+    crate::workspace::ripgrep_search(request).await
+}
+
+/// Search the web, or read one page.
+///
+/// The work lives in [`crate::websearch`]; this is the IPC edge. It resolves
+/// which of the two actions was meant, validates that the argument that action
+/// needs is present, and turns a [`crate::websearch::WebError`] into the string
+/// the caller sees.
+///
+/// Both the per-request timeout and the response size ceiling are enforced
+/// inside the client itself, so there is no wall-clock guard here: a hung
+/// endpoint fails on its own rather than holding the bridge open.
+#[tauri::command]
+pub async fn aurora_websearch(
+    request: AuroraWebSearchRequest,
+) -> Result<AuroraWebSearchResponse, String> {
+    // No browser rung on the IPC edge. The search webview belongs to the agent
+    // window, and a frontend call is already running inside one — it can drive
+    // a browser itself. The rung exists for the agent's tool, which cannot.
+    aurora_websearch_with(request, None).await
+}
+
+// File commands for the window. The work is in [`crate::workspace::fs`].
+
+/// Read directory contents (`include_hidden` defaults to true).
+#[tauri::command]
+pub async fn read_directory(
+    path: String,
+    include_hidden: Option<bool>,
+) -> Result<Vec<FileEntry>, String> {
+    crate::workspace::fs::read_directory(path, include_hidden).await
+}
+
+/// Read file content (cached, bounded by a wall-clock timeout).
+#[tauri::command]
+pub async fn read_file_content(path: String) -> Result<String, String> {
+    crate::workspace::fs::read_file_content(path).await
+}
+
+/// Read file content + size and mtime in one round-trip.
+#[tauri::command]
+pub async fn read_file_with_meta(path: String) -> Result<crate::file_cache::FileMeta, String> {
+    crate::workspace::fs::read_file_with_meta(path).await
+}
+
+/// Current disk mtime, `0` when missing.
+#[tauri::command]
+pub async fn stat_file_mtime(path: String) -> Result<u64, String> {
+    crate::workspace::fs::stat_file_mtime(path).await
+}
+
+/// Write file content, creating parent folders.
+#[tauri::command]
+pub async fn write_file_content(path: String, content: String) -> Result<(), String> {
+    crate::workspace::fs::write_file_content(path, content).await
+}
+
+/// Create a new folder.
+#[tauri::command]
+pub async fn create_folder(path: String) -> Result<(), String> {
+    crate::workspace::fs::create_folder(path).await
+}
+
+/// Home and drives, for the browser's folder picker. `async` so the drive
+/// probes stay off the UI thread.
+#[tauri::command]
+pub async fn list_filesystem_roots() -> crate::workspace::fs::FilesystemRoots {
+    crate::workspace::fs::filesystem_roots()
+}
+
+/// Get system information. The work is in [`crate::host_commands::system`].
+#[tauri::command]
+pub async fn get_system_info() -> Result<SystemInfo, String> {
+    crate::host_commands::system::get_system_info().await
+}
+
+/// How loaded this machine is (the web version's machine card).
+#[tauri::command]
+pub async fn machine_stats() -> Result<crate::machine::MachineStats, String> {
+    crate::host_commands::system::machine_stats().await
+}
+
+// File operations for the window. The work is in [`crate::workspace::fs`].
+
+/// Create a new file
+#[tauri::command]
+pub async fn create_file(path: String) -> Result<(), String> {
+    crate::workspace::fs::create_file(path).await
+}
+
+/// Delete a file or folder
+#[tauri::command]
+pub async fn delete_path(path: String) -> Result<(), String> {
+    crate::workspace::fs::delete_path(path).await
+}
+
+/// Rename a file or folder
+#[tauri::command]
+pub async fn rename_path(old_path: String, new_path: String) -> Result<(), String> {
+    crate::workspace::fs::rename_path(old_path, new_path).await
+}
+
+/// Copy a file or folder to a new location
+#[tauri::command]
+pub async fn copy_path(source: String, destination: String) -> Result<(), String> {
+    crate::workspace::fs::copy_path(source, destination).await
+}
+
+/// Get the current workspace root directory
+#[tauri::command]
+pub async fn get_workspace_root() -> Result<String, String> {
+    crate::host_commands::system::get_workspace_root()
+}
+
+// The file watcher for the window. The work is in [`crate::workspace::watch`].
+
+/// Start a filesystem watcher that emits `fs-changed` events to the frontend.
+#[tauri::command]
+pub async fn start_fs_watcher(app: tauri::AppHandle, path: String) -> Result<(), String> {
+    crate::workspace::watch::start_fs_watcher(std::sync::Arc::new(app), path).await
+}
+
+/// Stop the filesystem watcher
+#[tauri::command]
+pub async fn stop_fs_watcher() -> Result<(), String> {
+    crate::workspace::watch::stop_fs_watcher().await
+}
+
+/// Reveal a file or folder in the system file explorer
+#[tauri::command]
+pub async fn reveal_in_explorer(path: String) -> Result<(), String> {
+    let target_path = Path::new(&path);
+
+    if !target_path.exists() {
+        return Err(format!("Path does not exist: {}", path));
+    }
+
+    // Determine the path to reveal (parent folder if it's a file)
+    #[allow(unused_variables)]
+    let reveal_path = if target_path.is_file() {
+        target_path.parent().unwrap_or(target_path)
+    } else {
+        target_path
+    };
+
+    #[cfg(target_os = "windows")]
+    {
+        // On Windows, use explorer with /select to highlight the item
+        let select_path = if target_path.is_file() {
+            format!("/select,{}", path)
+        } else {
+            path.clone()
+        };
+
+        Command::new("explorer")
+            .arg(&select_path)
+            .spawn()
+            .map_err(|e| format!("Failed to open explorer: {}", e))?;
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg("-R")
+            .arg(&path)
+            .spawn()
+            .map_err(|e| format!("Failed to open Finder: {}", e))?;
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        // Try xdg-open first, then fall back to common file managers
+        if let Err(xdg_error) = Command::new("xdg-open").arg(reveal_path).spawn() {
+            Command::new("nautilus")
+                .arg("--select")
+                .arg(&path)
+                .spawn()
+                .map_err(|nautilus_error| {
+                    format!(
+                        "Failed to open a file manager (xdg-open: {xdg_error}; nautilus: {nautilus_error})"
+                    )
+                })?;
+        }
+    }
+
+    Ok(())
+}
+
+/// Open a terminal at the specified path
+#[tauri::command]
+pub async fn open_in_terminal(path: String) -> Result<(), String> {
+    let target_path = Path::new(&path);
+
+    if !target_path.exists() {
+        return Err(format!("Path does not exist: {}", target_path.display()));
+    }
+
+    // Use the path directly if it's a directory, otherwise use its parent
+    let terminal_path = if target_path.is_dir() {
+        target_path.to_path_buf()
+    } else {
+        target_path
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| target_path.to_path_buf())
+    };
+
+    #[cfg(target_os = "windows")]
+    {
+        // Try Windows Terminal first, then fall back to PowerShell.
+        let wt_result = Command::new("wt")
+            .arg("-d")
+            .arg(terminal_path.to_string_lossy().to_string())
+            .spawn();
+
+        if wt_result.is_err() {
+            // Fall back to PowerShell in a new window. `current_dir` avoids
+            // interpolating a user path into a command string (and correctly
+            // handles folders containing quotes or shell metacharacters).
+            Command::new("powershell")
+                .arg("-NoLogo")
+                .arg("-NoExit")
+                .current_dir(&terminal_path)
+                .spawn()
+                .map_err(|e| format!("Failed to open terminal: {}", e))?;
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .args(["-a", "Terminal"])
+            .arg(&terminal_path)
+            .spawn()
+            .map_err(|e| format!("Failed to open Terminal: {}", e))?;
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        // Try common terminal emulators
+        let terminals = ["gnome-terminal", "konsole", "xfce4-terminal", "xterm"];
+        let mut opened = false;
+
+        for terminal in terminals {
+            let result = match terminal {
+                "gnome-terminal" => Command::new(terminal)
+                    .arg("--working-directory")
+                    .arg(terminal_path.to_string_lossy().to_string())
+                    .spawn(),
+                "konsole" => Command::new(terminal)
+                    .arg("--workdir")
+                    .arg(terminal_path.to_string_lossy().to_string())
+                    .spawn(),
+                _ => Command::new(terminal).current_dir(&terminal_path).spawn(),
+            };
+
+            if result.is_ok() {
+                opened = true;
+                break;
+            }
+        }
+
+        if !opened {
+            return Err("No supported terminal emulator found".to_string());
+        }
+    }
+
+    Ok(())
+}
+
+// =============================================================================
+// BATCH FILE OPERATIONS (Performance Optimized)
+// =============================================================================
+
+use std::collections::HashMap;
+
+/// Read multiple files in a single IPC call (reduces overhead dramatically)
+/// Returns a map of path -> content (or error message)
+#[tauri::command]
+pub async fn read_files_batch(paths: Vec<String>) -> HashMap<String, Result<String, String>> {
+    let fallback_paths = paths.clone();
+    match tokio::task::spawn_blocking(move || crate::file_cache::read_files_batch_cached(paths))
+        .await
+    {
+        Ok(results) => results,
+        Err(error) => fallback_paths
+            .into_iter()
+            .map(|path| (path, Err(format!("Batch file read task failed: {}", error))))
+            .collect(),
+    }
+}
+
+/// Invalidate a specific file or directory prefix from the cache
+/// Call this after external file modifications
+#[tauri::command]
+pub async fn invalidate_file_cache(path: String, is_prefix: bool) -> Result<(), String> {
+    crate::workspace::fs::invalidate_file_cache(&path, is_prefix);
+    Ok(())
+}
+
+/// Get cache statistics for debugging
+#[tauri::command]
+pub async fn get_cache_stats() -> (usize, usize) {
+    crate::file_cache::get_file_cache().stats()
+}
+
+// =============================================================================
+// CLI COMMANDS
+// =============================================================================
+
+/// Install the Aurora CLI to system PATH
+/// This allows using `aurora .` from any terminal
+#[tauri::command]
+pub async fn install_aurora_cli() -> Result<String, String> {
+    crate::cli::install::install_cli().map(|_| "Aurora CLI installed successfully".to_string())
+}
+
+/// Check if the Aurora CLI is installed
+#[tauri::command]
+pub async fn is_aurora_cli_installed() -> Result<bool, String> {
+    crate::cli::install::is_cli_installed()
+}
+
+/// Uninstall the Aurora CLI from system PATH
+#[tauri::command]
+pub async fn uninstall_aurora_cli() -> Result<String, String> {
+    crate::cli::install::uninstall_cli().map(|_| "Aurora CLI uninstalled successfully".to_string())
+}
+
+/// Install Aurora into the Windows Explorer context menu
+#[tauri::command]
+pub async fn install_aurora_context_menu() -> Result<String, String> {
+    crate::cli::install::install_context_menu()
+        .map(|_| "Aurora context menu installed successfully".to_string())
+}
+
+/// Check whether the Aurora context menu is installed
+#[tauri::command]
+pub async fn is_aurora_context_menu_installed() -> Result<bool, String> {
+    crate::cli::install::is_context_menu_installed()
+}
+
+/// Remove Aurora from the Windows Explorer context menu
+#[tauri::command]
+pub async fn uninstall_aurora_context_menu() -> Result<String, String> {
+    crate::cli::install::uninstall_context_menu()
+        .map(|_| "Aurora context menu removed successfully".to_string())
+}
+
+/// App-state slot holding the CLI open request that this process was
+/// launched with (if any). Populated once at startup in
+/// `aurora_lib::run_with_args` and consumed exactly once by the
+/// frontend's bootstrap effect via [`cli_take_pending_open_request`].
+///
+/// The slot exists because the prior design pushed a `cli-open` event
+/// 500 ms after window creation — but Tauri events are not buffered, so
+/// if the JS bundle wasn't ready in time the event was silently dropped
+/// and "last workspace" restore won the race. Pull-on-mount eliminates
+/// that race entirely.
+#[derive(Default)]
+pub struct PendingCliOpenState(pub Mutex<Option<crate::cli::CliOpenRequest>>);
+
+/// The presence guard advertising that an Aurora is running.
+///
+/// Held purely for its lifetime — nothing ever reads it. It lives in managed
+/// state because that is what keeps it alive for the process: dropped, the
+/// name is released and every `aurora agent` in every terminal starts
+/// launching a second Aurora on top of this one.
+///
+/// `None` when the OS refused the name. Not fatal — see
+/// [`crate::cli_delegate::presence::hold`].
+/// The `dead_code` allow is the point of the type, not a concession to it:
+/// this is an RAII handle whose only job is to exist. rustc is right that
+/// nothing reads the field and wrong that removing it would be harmless.
+#[allow(dead_code)]
+pub struct CliPresence(pub Option<single_instance::SingleInstance>);
+
+/// The filesystem watcher over the CLI task directory.
+///
+/// Same reason as [`CliPresence`]: `notify` stops watching the moment the
+/// watcher is dropped, so it has to be owned by something that outlives
+/// startup. Behind a `Mutex` only because managed state must be `Sync` and
+/// `RecommendedWatcher` is not.
+/// Held, never read — see the note on [`CliPresence`].
+#[allow(dead_code)]
+pub struct CliTaskWatcher(pub Mutex<Option<notify::RecommendedWatcher>>);
+
+/// Take (and clear) the pending CLI open request for this process.
+///
+/// Returns `Some(request)` on the first call after the app was launched
+/// with a path/file arg, then `None` on every subsequent call. The
+/// frontend uses this from its bootstrap effect to decide whether to
+/// honour a CLI-supplied workspace or fall back to the saved
+/// "last workspace" in the database.
+#[tauri::command]
+pub fn cli_take_pending_open_request(
+    state: tauri::State<'_, PendingCliOpenState>,
+) -> Option<crate::cli::CliOpenRequest> {
+    state.0.lock().ok().and_then(|mut g| g.take())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn globs(value: &str) -> Vec<String> {
+        parse_glob_patterns(&Some(value.to_string()))
+    }
+
+    /// `process_is_alive` is what lets a kill report the truth when
+    /// `taskkill /T` exits non-zero over a tree member it could not touch. It
+    /// is only worth anything if it actually distinguishes the two states, so
+    /// this drives a real process through both.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_killed_process_reads_as_gone_and_a_live_one_does_not() {
+        // `pause` is a cmd BUILT-IN blocking on stdin, and the pipe stays open
+        // for as long as the `Child` owns it. No external binary, so the test
+        // cannot pass vacuously on a runner with a thin PATH — the first
+        // version of it used `ping`, which was not on PATH here, exited
+        // immediately, and made every assertion below true for the wrong
+        // reason.
+        let mut child = Command::new("cmd")
+            .args(["/c", "pause"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn a process to kill");
+        let pid = child.id();
+
+        // Long enough that a process which failed to start has already gone,
+        // so "alive" below is a real observation rather than a head start.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(
+            process_is_alive(pid),
+            "a blocked process must read as alive — if this fails the test is proving nothing"
+        );
+        try_kill_pid(pid).expect("killing a plain child must succeed");
+        assert!(
+            !process_is_alive(pid),
+            "the process must be gone once taskkill has run"
+        );
+        // Reaped so the test leaves no zombie behind on the runner.
+        let _ = child.wait();
+
+        // And the case the fix is FOR: a pid that no longer exists is not
+        // something a kill left running, so it must never read as alive.
+        assert!(!process_is_alive(pid), "a reaped pid must read as gone");
+    }
+
+    /// The regression this whole function exists for: a comma inside `{…}` is
+    /// glob syntax, not a list separator. Splitting on it handed ripgrep
+    /// `**/*.{ts` and it failed with "unclosed alternate group".
+    #[test]
+    fn brace_alternation_survives_as_one_glob() {
+        assert_eq!(globs("**/*.{ts,tsx}"), vec!["**/*.{ts,tsx}"]);
+        assert_eq!(globs("**/*.{ts,tsx,js,jsx}"), vec!["**/*.{ts,tsx,js,jsx}"]);
+    }
+
+    #[test]
+    fn top_level_commas_still_separate_globs() {
+        assert_eq!(
+            globs("src/**/*.ts, tests/**/*.ts"),
+            vec!["src/**/*.ts", "tests/**/*.ts"],
+        );
+    }
+
+    #[test]
+    fn separates_at_the_top_level_while_preserving_inner_commas() {
+        assert_eq!(
+            globs("src/**/*.{ts,tsx}, docs/**/*.{md,mdx}"),
+            vec!["src/**/*.{ts,tsx}", "docs/**/*.{md,mdx}"],
+        );
+    }
+
+    #[test]
+    fn handles_nested_braces() {
+        assert_eq!(globs("src/{a,b/{c,d}}/*.rs"), vec!["src/{a,b/{c,d}}/*.rs"],);
+    }
+
+    /// A comma inside a character class is a literal comma, not a separator.
+    #[test]
+    fn character_classes_keep_their_commas_and_braces() {
+        assert_eq!(globs("file[a,b].rs"), vec!["file[a,b].rs"]);
+        assert_eq!(globs("weird[{].rs"), vec!["weird[{].rs"]);
+    }
+
+    #[test]
+    fn escaped_characters_are_not_treated_as_syntax() {
+        assert_eq!(globs(r"a\,b.rs"), vec![r"a\,b.rs"]);
+        assert_eq!(globs(r"a\{b,c.rs"), vec![r"a\{b", "c.rs"]);
+    }
+
+    /// Malformed input is forwarded verbatim so ripgrep can name the real
+    /// problem — repairing it here would only guess at the intent.
+    #[test]
+    fn unbalanced_braces_pass_through_untouched() {
+        assert_eq!(globs("**/*.{ts"), vec!["**/*.{ts"]);
+    }
+
+    #[test]
+    fn blank_and_missing_values_yield_no_globs() {
+        assert!(parse_glob_patterns(&None).is_empty());
+        assert!(globs("").is_empty());
+        assert!(globs("   ").is_empty());
+        assert!(globs(" , , ").is_empty());
+    }
+
+    #[test]
+    fn trims_whitespace_around_each_glob() {
+        assert_eq!(
+            globs("  **/*.rs  ,  **/*.toml "),
+            vec!["**/*.rs", "**/*.toml"]
+        );
+    }
+
+    #[test]
+    fn keeps_negated_globs_intact() {
+        assert_eq!(
+            globs("**/*.{ts,tsx}, !**/node_modules/**"),
+            vec!["**/*.{ts,tsx}", "!**/node_modules/**"],
+        );
+    }
+
+    /// Searching runs inside the directory so slash-bearing globs anchor, which
+    /// makes ripgrep report relative paths. Callers still need real ones.
+    #[test]
+    fn rejoins_relative_rg_paths_onto_the_search_directory() {
+        let dir = PathBuf::from("E:/repo");
+        for reported in ["./src/main.rs", ".\\src/main.rs", "src/main.rs"] {
+            let out = absolutize_rg_path(Some(&dir), reported.to_string());
+            assert!(
+                out.starts_with("E:/repo") && out.ends_with("main.rs"),
+                "unexpected {out} for {reported}",
+            );
+        }
+    }
+
+    /// A single-file search keeps the operand form, so its paths are already
+    /// whatever the caller passed in and must not be rewritten.
+    #[test]
+    fn single_file_searches_keep_their_reported_path() {
+        assert_eq!(
+            absolutize_rg_path(None, "E:/repo/src/main.rs".to_string()),
+            "E:/repo/src/main.rs",
+        );
+    }
+
+    #[test]
+    fn a_bare_dot_resolves_to_the_search_directory_itself() {
+        let dir = PathBuf::from("E:/repo");
+        assert_eq!(absolutize_rg_path(Some(&dir), "./".to_string()), "E:/repo");
+    }
+
+    // ---- `max_results` semantics -------------------------------------------
+    //
+    // These run the REAL ripgrep. `max_results` used to be forwarded to
+    // `--max-count`, which is ripgrep's per-FILE limit: asking for 5 results
+    // could collect hundreds, and the reported total was then clamped to the
+    // cap, so the response claimed "5 matches" when thousands existed. Nothing
+    // capped `files_with_matches` or `count` at all.
+
+    fn cap_fixture(name: &str, files: usize, hits_per_file: usize) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("aurora-grep-cap-{name}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("fixture dir");
+        for file in 0..files {
+            let body = (0..hits_per_file)
+                .map(|hit| format!("let needle_{file}_{hit} = 1;"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            std::fs::write(dir.join(format!("f{file}.rs")), body).expect("fixture file");
+        }
+        dir
+    }
+
+    fn search(dir: &PathBuf, mode: &str, max_results: u32) -> RipgrepSearchResponse {
+        let request = RipgrepSearchRequest {
+            case_insensitive: None,
+            context_lines: None,
+            glob: None,
+            is_regex: Some(false),
+            max_results: Some(max_results),
+            output_mode: Some(mode.to_string()),
+            path: dir.to_string_lossy().to_string(),
+            pattern: "needle_".to_string(),
+            timeout_ms: Some(30_000),
+        };
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime")
+            .block_on(ripgrep_search(request))
+            .expect("search ran")
+    }
+
+    #[test]
+    #[ignore = "read-only timing of the actual command against AURORA_INDEX_ROOT"]
+    fn reported_workspace_ripgrep_timing() {
+        let root = std::env::var("AURORA_INDEX_ROOT").expect("set AURORA_INDEX_ROOT");
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        for (pattern, mode) in [("toErrorShape", "content"), (r"\bcn\(", "count"), ("toErrorShape", "content")] {
+            let started = std::time::Instant::now();
+            let request = RipgrepSearchRequest { case_insensitive: None, context_lines: None, glob: None, is_regex: Some(true), max_results: Some(60), output_mode: Some(mode.into()), path: root.clone(), pattern: pattern.into(), timeout_ms: None };
+            let response = runtime.block_on(ripgrep_search(request)).unwrap();
+            println!("{pattern} ({mode}): {}ms, success={}, returned={:?}, error={:?}", started.elapsed().as_millis(), response.success, response.returned, response.error);
+            assert!(response.success);
+        }
+    }
+
+    #[test]
+    fn grep_missing_path_keeps_ripgrep_diagnostic() {
+        let dir = tempfile::tempdir().unwrap();
+        let response = search(&dir.path().join("missing-directory"), "content", 10);
+        assert!(!response.success);
+        let error = response.error.unwrap();
+        assert!(error.contains("missing-directory"), "{error}");
+        assert_ne!(error.trim(), "ripgrep search failed");
+    }
+
+    #[test]
+    fn grep_invalid_regex_keeps_parse_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let request = RipgrepSearchRequest {
+            path: dir.path().to_string_lossy().into_owned(),
+            pattern: "[".into(),
+            is_regex: Some(true),
+            case_insensitive: None,
+            context_lines: None,
+            glob: None,
+            max_results: None,
+            output_mode: None,
+            timeout_ms: Some(30_000),
+        };
+        let response = tokio::runtime::Runtime::new().unwrap()
+            .block_on(ripgrep_search(request)).unwrap();
+        assert!(!response.success);
+        assert!(response.error.unwrap().contains("regex parse error"));
+    }
+
+    /// Issue C of the 2026-09-28 harness report (thread `5c20f9a3`): with
+    /// `-C1` and matches ten lines apart, the context between them was given
+    /// to BOTH matches, so line 23 read as what follows line 14. Each side
+    /// gets only the lines inside its own window, and says where they start.
+    #[test]
+    fn grep_context_lines_stay_with_their_own_match() {
+        let dir = tempfile::tempdir().unwrap();
+        let body: String = (1..=30)
+            .map(|n| {
+                if n == 14 || n == 24 {
+                    format!("line {n} needle\n")
+                } else {
+                    format!("line {n}\n")
+                }
+            })
+            .collect();
+        std::fs::write(dir.path().join("a.txt"), body).unwrap();
+        let request = RipgrepSearchRequest {
+            path: dir.path().to_string_lossy().into_owned(),
+            pattern: "needle".into(),
+            is_regex: Some(false),
+            case_insensitive: None,
+            context_lines: Some(1),
+            glob: None,
+            max_results: None,
+            output_mode: None,
+            timeout_ms: Some(30_000),
+        };
+        let response = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(ripgrep_search(request))
+            .unwrap();
+        let matches = response.matches.expect("matches");
+        assert_eq!(matches.len(), 2, "{matches:?}");
+
+        let first = &matches[0];
+        assert_eq!(first.line_number, 14);
+        assert_eq!(first.before_context.as_deref(), Some(&["line 13".to_string()][..]));
+        assert_eq!(first.before_context_start_line, Some(13));
+        assert_eq!(first.after_context.as_deref(), Some(&["line 15".to_string()][..]));
+        assert_eq!(first.after_context_start_line, Some(15));
+
+        let second = &matches[1];
+        assert_eq!(second.line_number, 24);
+        assert_eq!(second.before_context.as_deref(), Some(&["line 23".to_string()][..]));
+        assert_eq!(second.before_context_start_line, Some(23));
+        assert_eq!(second.after_context.as_deref(), Some(&["line 25".to_string()][..]));
+        assert_eq!(second.after_context_start_line, Some(25));
+    }
+
+    /// Two matches closer than the window share the line between them —
+    /// that is what `rg` means, and dropping it from either side would hide
+    /// real neighbouring code.
+    #[test]
+    fn grep_context_between_close_matches_belongs_to_both() {
+        let pending = PendingContext {
+            lines: vec![(6, "between".into())],
+        };
+        assert_eq!(pending.trailing(5, 1), vec![(6, "between".to_string())]);
+        assert_eq!(pending.leading(7, 1), vec![(6, "between".to_string())]);
+
+        let far = PendingContext {
+            lines: vec![(15, "after first".into()), (23, "before second".into())],
+        };
+        assert_eq!(far.trailing(14, 1), vec![(15, "after first".to_string())]);
+        assert_eq!(far.leading(24, 1), vec![(23, "before second".to_string())]);
+    }
+
+    #[test]
+    fn grep_no_matches_is_successful() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("file.txt"), "nothing to match").unwrap();
+        let response = search(&dir.path().to_path_buf(), "content", 10);
+        assert!(response.success, "{:?}", response.error);
+        assert_eq!(response.returned, Some(0));
+        assert!(response.error.is_none());
+    }
+
+    #[test]
+    fn content_mode_caps_total_matches_not_matches_per_file() {
+        // 4 files x 10 hits = 40 matches available; ask for 6.
+        let dir = cap_fixture("content", 4, 10);
+        let response = search(&dir, "content", 6);
+        let matches = response.matches.expect("content mode returns matches");
+
+        assert_eq!(matches.len(), 6, "the cap is a TOTAL, not a per-file limit");
+        assert_eq!(response.returned, Some(6));
+        assert_eq!(response.truncated, Some(true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_truncated_search_names_the_cap_and_the_way_out() {
+        let dir = cap_fixture("message", 4, 10);
+        let response = search(&dir, "content", 6);
+        let message = response.message.expect("truncation explains itself");
+
+        assert!(message.contains("first 6"), "{message}");
+        assert!(message.contains("max_results"), "{message}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The old code reported `total_matches.min(max_results)` — the cap itself,
+    /// dressed as a measurement. Then a capped search stopped reading and
+    /// reported no total at all (dogfood F37). It now reads to the end, keeps
+    /// only the capped rows, and reports the real totals.
+    #[test]
+    fn a_capped_content_search_still_reports_its_real_totals() {
+        let dir = cap_fixture("totals", 4, 10);
+        let response = search(&dir, "content", 6);
+
+        assert_eq!(response.truncated, Some(true));
+        assert_eq!(response.returned, Some(6));
+        assert_eq!(response.matches.as_ref().map(Vec::len), Some(6));
+        assert_eq!(response.total_matches, Some(40), "every match counted, not the cap");
+        assert_eq!(response.total_files, Some(4));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The complement: a search that finished DOES know, and must say so.
+    #[test]
+    fn a_complete_search_reports_exact_totals() {
+        let dir = cap_fixture("exact-totals", 4, 10);
+        let response = search(&dir, "content", 500);
+
+        assert_eq!(response.truncated, Some(false));
+        assert_eq!(response.total_matches, Some(40));
+        assert_eq!(response.total_files, Some(4));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn files_with_matches_is_capped_too() {
+        let dir = cap_fixture("files", 6, 2);
+        let response = search(&dir, "files_with_matches", 3);
+        let files = response.files.expect("files mode returns files");
+
+        assert_eq!(files.len(), 3);
+        assert_eq!(response.returned, Some(3));
+        assert_eq!(response.truncated, Some(true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn count_mode_is_capped_and_its_counts_stay_whole() {
+        let dir = cap_fixture("counts", 6, 4);
+        let response = search(&dir, "count", 3);
+        let counts = response.counts.expect("count mode returns counts");
+
+        assert_eq!(counts.len(), 3);
+        // A file only appears once ripgrep has finished it, so a capped search
+        // never reports a half-counted file.
+        for entry in &counts {
+            assert_eq!(entry.count, 4, "{} was counted mid-file", entry.file);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Dogfood F18: a capped count list erased the grand total.
+    #[test]
+    fn capped_count_and_file_lists_keep_whole_search_totals() {
+        let dir = cap_fixture("capped-totals", 6, 4);
+        for mode in ["count", "files_with_matches"] {
+            let response = search(&dir, mode, 3);
+            assert_eq!(response.truncated, Some(true), "{mode}");
+            assert_eq!(response.returned, Some(3), "{mode}");
+            assert_eq!(response.total_files, Some(6), "{mode}");
+            assert_eq!(response.total_matches, Some(24), "{mode}");
+            let message = response.message.expect("truncation explains itself");
+            assert!(message.contains("of 6"), "{mode}: {message}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Dogfood F17: two identical capped searches returned different files.
+    #[test]
+    fn capped_results_are_the_same_files_in_path_order_every_run() {
+        let dir = cap_fixture("stable-order", 12, 2);
+        let first = search(&dir, "files_with_matches", 4).files.unwrap();
+        let mut sorted = first.clone();
+        sorted.sort();
+        assert_eq!(first, sorted, "files arrive in path order");
+        for _ in 0..5 {
+            assert_eq!(search(&dir, "files_with_matches", 4).files.unwrap(), first);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// F17 again, for match rows: with every core searching, files finish in
+    /// any order, and the capped rows must still be the first ones by path,
+    /// whole files first, in line order within a file. 60 files make arrival
+    /// order genuinely vary between runs.
+    #[test]
+    fn capped_matches_are_the_first_by_path_whatever_order_files_finish() {
+        let dir = cap_fixture("stable-rows", 60, 2);
+        let mut names: Vec<String> = (0..60).map(|file| format!("f{file}.rs")).collect();
+        names.sort();
+        let expected: Vec<(String, usize)> = names
+            .iter()
+            .flat_map(|name| [(name.clone(), 1), (name.clone(), 2)])
+            .take(7)
+            .collect();
+        for _ in 0..8 {
+            let response = search(&dir, "content", 7);
+            assert_eq!(response.truncated, Some(true));
+            assert_eq!(response.total_matches, Some(120));
+            let got: Vec<(String, usize)> = response
+                .matches
+                .unwrap()
+                .into_iter()
+                .map(|row| {
+                    let name = PathBuf::from(&row.file)
+                        .file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .to_string();
+                    (name, row.line_number)
+                })
+                .collect();
+            assert_eq!(got, expected);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `--hidden` walked git's own storage: on a real monorepo 3,084 of 8,000
+    /// searched files and most of a 21 s search, with `.git/logs/HEAD` hits
+    /// coming back as results. `.github` and other dot-folders stay searchable,
+    /// and a search pointed inside `.git` still works.
+    #[test]
+    fn git_storage_is_skipped_but_other_dot_folders_are_not() {
+        let dir = cap_fixture("skip-git", 1, 1);
+        std::fs::create_dir_all(dir.join(".git").join("logs")).unwrap();
+        std::fs::write(dir.join(".git").join("logs").join("HEAD"), "needle_in_git\n").unwrap();
+        std::fs::create_dir_all(dir.join(".github")).unwrap();
+        std::fs::write(dir.join(".github").join("ci.yml"), "needle_in_github\n").unwrap();
+
+        let files = search(&dir, "files_with_matches", 50).files.unwrap();
+        assert!(files.iter().all(|file| !file.contains(".git\\") && !file.contains(".git/")), "{files:?}");
+        assert!(files.iter().any(|file| file.contains(".github")), "{files:?}");
+        assert_eq!(files.len(), 2, "f0.rs and .github/ci.yml: {files:?}");
+
+        let inside = search(&dir.join(".git"), "files_with_matches", 50).files.unwrap();
+        assert_eq!(inside.len(), 1, "a search inside .git is the caller's choice: {inside:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_search_that_fits_is_not_marked_truncated() {
+        let dir = cap_fixture("fits", 2, 3);
+        let response = search(&dir, "content", 50);
+
+        assert_eq!(response.returned, Some(6));
+        assert_eq!(response.total_matches, Some(6));
+        assert_eq!(response.truncated, Some(false));
+        assert!(response.message.is_none(), "nothing to explain");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Exactly `max_results` results is a COMPLETE search, not a truncated one.
+    /// Reading one unit past the cap is what makes that distinguishable.
+    #[test]
+    fn landing_exactly_on_the_cap_is_not_truncation() {
+        let dir = cap_fixture("exact", 2, 3);
+        let response = search(&dir, "content", 6);
+
+        assert_eq!(response.returned, Some(6));
+        assert_eq!(response.truncated, Some(false));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A pattern that starts with `-` used to be eaten by ripgrep as flags
+    /// ("rg: unrecognized flag --color-border-…") because it was passed as a
+    /// bare positional. `-e` makes any pattern safe — this pins the original
+    /// failing shape, in both regex and fixed-string modes.
+    #[test]
+    fn a_pattern_starting_with_dashes_is_not_parsed_as_flags() {
+        let dir = std::env::temp_dir().join("aurora-grep-dash-pattern");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("fixture dir");
+        std::fs::write(
+            dir.join("tokens.css"),
+            ":root {\n  --color-border-success: #0a0;\n  --color-border-danger: #a00;\n}\n",
+        )
+        .expect("fixture file");
+
+        for (pattern, is_regex) in [
+            ("--color-border-(success|danger)", true),
+            ("--color-border-success", false),
+        ] {
+            let request = RipgrepSearchRequest {
+                case_insensitive: None,
+                context_lines: None,
+                glob: None,
+                is_regex: Some(is_regex),
+                max_results: Some(10),
+                output_mode: Some("content".to_string()),
+                path: dir.to_string_lossy().to_string(),
+                pattern: pattern.to_string(),
+                timeout_ms: Some(30_000),
+            };
+            let response = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime")
+                .block_on(ripgrep_search(request))
+                .expect("search ran");
+
+            assert_eq!(
+                response.success, true,
+                "pattern {pattern:?} failed: {:?}",
+                response.error
+            );
+            let expected = if is_regex { 2 } else { 1 };
+            assert_eq!(
+                response.total_matches,
+                Some(expected),
+                "pattern {pattern:?} should match",
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_empty_result_explains_itself_rather_than_going_silent() {
+        let dir = cap_fixture("empty", 1, 1);
+        let request = RipgrepSearchRequest {
+            case_insensitive: None,
+            context_lines: None,
+            glob: None,
+            is_regex: Some(false),
+            max_results: Some(10),
+            output_mode: Some("content".to_string()),
+            path: dir.to_string_lossy().to_string(),
+            pattern: "no_such_text_anywhere".to_string(),
+            timeout_ms: Some(30_000),
+        };
+        let response = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime")
+            .block_on(ripgrep_search(request))
+            .expect("search ran");
+
+        assert_eq!(response.success, true);
+        assert_eq!(response.total_matches, Some(0));
+        assert_eq!(response.truncated, Some(false));
+        assert!(response.message.is_some(), "an empty result must say why");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn read_back(log: ProcessLog, path: &std::path::Path) -> String {
+        drop(log);
+        std::fs::read_to_string(path).expect("log readable")
+    }
+
+    #[test]
+    fn footer_closes_a_log_that_ends_mid_line() {
+        let file = std::env::temp_dir().join("aurora-log-midline");
+        let _ = std::fs::remove_file(&file);
+        let path = file.to_string_lossy().to_string();
+
+        let mut log = ProcessLog::open(Some(&path));
+        // A killed process rarely gets to finish its last line.
+        log.write("line 1\nline 2");
+        log.footer("Stopped by the user", std::time::Instant::now());
+
+        let text = read_back(log, &file);
+        assert!(
+            text.contains("line 2\n[aurora] Stopped by the user"),
+            "footer must start its own line: {text:?}"
+        );
+        assert!(text.ends_with("No further output.\n"));
+        let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn footer_does_not_insert_a_blank_line_after_clean_output() {
+        let file = std::env::temp_dir().join("aurora-log-clean");
+        let _ = std::fs::remove_file(&file);
+        let path = file.to_string_lossy().to_string();
+
+        let mut log = ProcessLog::open(Some(&path));
+        log.write("done\n");
+        log.footer("Exited normally (code 0)", std::time::Instant::now());
+
+        let text = read_back(log, &file);
+        assert!(text.contains("done\n[aurora] Exited normally (code 0)"));
+        assert!(!text.contains("\n\n"));
+        let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn footer_is_a_no_op_without_a_file() {
+        // A command with no log path must not panic on the way out.
+        ProcessLog::open(None).footer("Stopped by the user", std::time::Instant::now());
+    }
+
+    #[test]
+    fn stop_reason_defaults_to_the_user() {
+        assert_eq!(StopReason::parse(None), StopReason::User);
+        assert_eq!(StopReason::parse(Some("user")), StopReason::User);
+        assert_eq!(StopReason::parse(Some("agent")), StopReason::Agent);
+        // An unknown string is the stop button misreporting itself, not the
+        // agent — attributing it to shell_kill would be a lie in the log.
+        assert_eq!(StopReason::parse(Some("nonsense")), StopReason::User);
+    }
+
+    #[test]
+    fn durations_read_naturally() {
+        use std::time::Duration;
+        assert_eq!(human_duration(Duration::from_millis(320)), "320ms");
+        assert_eq!(human_duration(Duration::from_millis(1_400)), "1.4s");
+        assert_eq!(human_duration(Duration::from_secs(47)), "47s");
+        assert_eq!(human_duration(Duration::from_secs(192)), "3m 12s");
+        assert_eq!(human_duration(Duration::from_secs(3_840)), "1h 04m");
+    }
+
+    /// Registers one ledger row and removes it however the test ends, so these
+    /// cannot leak into each other through the process-wide map.
+    fn with_registered_stream(request_id: &str, body: impl FnOnce()) {
+        register_command_stream(
+            request_id.to_string(),
+            request_id.to_string(),
+            None,
+            "pnpm build".to_string(),
+            None,
+            None,
+        );
+        body();
+        cleanup_command_stream(request_id);
+    }
+
+    /// A foreground command names its owner BEFORE it registers (the runner
+    /// registers inside its own task). "Run in background" must then list it in
+    /// that owner's project file, and in no other.
+    #[test]
+    fn a_detached_command_is_listed_in_its_own_project_only() {
+        let root = tempfile::tempdir().unwrap();
+        let project_a = crate::process::background_runs::file_in(&root.path().join("a"));
+        let project_b = crate::process::background_runs::file_in(&root.path().join("b"));
+        set_command_stream_owner(
+            "detach-into-project-a",
+            StreamOwner {
+                thread_id: "thread-a".to_string(),
+                runs_file: Some(project_a.clone()),
+            },
+        );
+        with_registered_stream("detach-into-project-a", || {
+            detach_and_record("detach-into-project-a", None).expect("detaches");
+
+            let listed = crate::process::background_runs::list(&project_a, None, |_| true).unwrap();
+            assert_eq!(listed.runs.len(), 1);
+            let row = &listed.runs[0];
+            assert_eq!(row.process_id, "detach-into-project-a");
+            assert_eq!(row.thread_id.as_deref(), Some("thread-a"));
+            // An unnamed command is titled by its command line.
+            assert_eq!(row.title, "pnpm build");
+
+            let other = crate::process::background_runs::list(&project_b, None, |_| true).unwrap();
+            assert!(other.runs.is_empty(), "project B never lists A's run");
+        });
+    }
+
+    #[test]
+    fn detaching_leaves_the_process_running_and_listed() {
+        with_registered_stream("detach-keeps-the-row", || {
+            assert!(!command_stream_detached("detach-keeps-the-row"));
+
+            let stream = detach_tracked_command_stream("detach-keeps-the-row")
+                .expect("a running command can be handed over");
+
+            assert!(stream.detached);
+            // The row must survive: the dock renders from it, `shell_kill`
+            // resolves through it, and the ending is announced off it. Removing
+            // it here is what would make a detached process unstoppable.
+            assert!(command_stream_detached("detach-keeps-the-row"));
+            assert!(list_command_streams()
+                .iter()
+                .any(|row| row.request_id == "detach-keeps-the-row"));
+            // And it is NOT a cancellation: nothing was asked to stop.
+            assert!(!stream.cancelled);
+            assert_eq!(command_stream_stop("detach-keeps-the-row"), None);
+        });
+    }
+
+    /// The dock's list is not the ledger. Every foreground `shell_execute` is
+    /// tracked too — that is how it gets a stop button and a live stream — and
+    /// listing those as background processes is what made an ordinary command
+    /// announce itself as one when it finished.
+    #[test]
+    fn only_deliberate_background_work_reaches_the_process_list() {
+        // A plain foreground command: no name, nobody detached it.
+        with_registered_stream("dock-foreground", || {
+            assert!(
+                !shell_background_processes()
+                    .iter()
+                    .any(|row| row.request_id == "dock-foreground"),
+                "a command the agent is waiting on is not a background process"
+            );
+
+            // The same command, after the user presses "Run in background".
+            detach_tracked_command_stream("dock-foreground").expect("detaches");
+            assert!(
+                shell_background_processes()
+                    .iter()
+                    .any(|row| row.request_id == "dock-foreground"),
+                "handing it over is what puts it in the list"
+            );
+        });
+
+        // A spawn, which the schema requires to carry a name.
+        register_command_stream(
+            "dock-spawn".into(),
+            "dock-spawn".into(),
+            Some("Vite dev server".into()),
+            "pnpm dev".into(),
+            None,
+            None,
+        );
+        assert!(shell_background_processes()
+            .iter()
+            .any(|row| row.request_id == "dock-spawn"));
+        cleanup_command_stream("dock-spawn");
+    }
+
+    #[test]
+    fn detaching_twice_is_not_an_error() {
+        with_registered_stream("detach-idempotent", || {
+            assert!(detach_tracked_command_stream("detach-idempotent").is_ok());
+            // Double-click, or a click as the command finishes. Neither is
+            // worth an error message to a person who got what they asked for.
+            assert!(detach_tracked_command_stream("detach-idempotent").is_ok());
+        });
+    }
+
+    #[test]
+    fn a_stopping_command_cannot_be_detached() {
+        with_registered_stream("detach-after-stop", || {
+            {
+                let mut streams = ACTIVE_COMMAND_STREAMS.write();
+                let stream = streams.get_mut("detach-after-stop").expect("registered");
+                stream.cancelled = true;
+                stream.stop_reason = Some(StopReason::User);
+            }
+            // Answering "it is running in the background" over a process on its
+            // way out is the same lie `browser_navigate` used to tell.
+            let err = detach_tracked_command_stream("detach-after-stop")
+                .expect_err("a stopping command is not a candidate");
+            assert!(err.contains("already stopping"), "{err}");
+        });
+    }
+
+    #[test]
+    fn detaching_something_that_already_finished_says_so() {
+        let err = detach_tracked_command_stream("never-registered")
+            .expect_err("nothing to hand over");
+        assert!(err.contains("already finished"), "{err}");
+    }
+
+    #[test]
+    fn the_log_tail_survives_a_missing_file_and_a_split_character() {
+        // No log, no panic: the detached result still states what happened.
+        assert_eq!(read_process_log_tail(None), "");
+        assert_eq!(read_process_log_tail(Some("E:/nope/missing.log")), "");
+
+        let dir = std::env::temp_dir().join("aurora-detach-tail-test");
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("out.log");
+
+        std::fs::write(&path, "short output\n").expect("write");
+        assert_eq!(
+            read_process_log_tail(path.to_str()),
+            "short output\n",
+            "a log under the cap is returned whole"
+        );
+
+        // 32 KiB of a 3-byte character, so the naive cut lands mid-sequence.
+        let big = "☃".repeat(20_000);
+        std::fs::write(&path, &big).expect("write");
+        let tail = read_process_log_tail(path.to_str());
+        assert!(tail.len() <= 32 * 1024);
+        assert!(
+            !tail.starts_with('\u{FFFD}'),
+            "the tail must start on a character boundary, not a replacement glyph"
+        );
+        assert!(big.ends_with(&tail), "the tail is the END of the log");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
