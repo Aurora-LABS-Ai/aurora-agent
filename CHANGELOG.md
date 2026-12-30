@@ -1,5 +1,10 @@
 # Changes
 
+## Next
+
+- An update no longer stops with "Access is denied" while another program, such as Claude
+  Code, uses Aurora's `aurora.exe`.
+
 ## 1.0.0
 
 The first release of Aurora Agent as a native Windows app, written in Rust.

@@ -60,3 +60,33 @@ Name: "{autodesktop}\Aurora Agent"; Filename: "{app}\AuroraAgent.exe"; WorkingDi
 
 [Run]
 Filename: "{app}\AuroraAgent.exe"; Description: "Open Aurora Agent"; Flags: nowait postinstall skipifsilent
+
+[UninstallDelete]
+Type: files; Name: "{app}\aurora.old-*.exe"
+
+[Code]
+// Other programs keep `aurora.exe mcp` and `aurora.exe events` open for as long as they
+// run (Claude Code does), so an update found the file in use and stopped with "Access is
+// denied". A running program can be renamed: it goes on, and the new one takes its name.
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Folder, Command: String;
+  Found: TFindRec;
+begin
+  if CurStep <> ssInstall then
+    exit;
+  Folder := ExpandConstant('{app}\');
+  // Those of earlier updates; one that still runs stays until the next.
+  if FindFirst(Folder + 'aurora.old-*.exe', Found) then
+  try
+    repeat
+      DeleteFile(Folder + Found.Name);
+    until not FindNext(Found);
+  finally
+    FindClose(Found);
+  end;
+  Command := Folder + 'aurora.exe';
+  if FileExists(Command) and not DeleteFile(Command) then
+    if not RenameFile(Command, Folder + 'aurora.old-' + GetDateTimeString('yyyymmddhhnnss', #0, #0) + '.exe') then
+      Log('aurora.exe is in use and could not be moved aside');
+end;
