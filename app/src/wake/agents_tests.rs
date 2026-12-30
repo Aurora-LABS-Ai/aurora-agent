@@ -214,12 +214,25 @@ fn saved(link: &EngineLink, chat: &str, tag: &str) -> usize {
         .count()
 }
 
+/// Send with `send`, and wait until `chat` has had a whole reply. By its end, not
+/// by seeing it run: the made-up model answers in under a tenth of a second,
+/// which a busy PC can let pass between two looks.
+fn a_reply(cx: &mut VisualTestContext, shell: &Entity<Shell>, chat: &str, send: impl FnOnce(&mut VisualTestContext)) {
+    let before = shell.read_with(cx, |s, _| s.wakes.turn_ended.get(chat).copied());
+    send(cx);
+    until(cx, "the reply ending", |cx| {
+        shell.read_with(cx, |s, _| {
+            !s.running.contains_key(chat) && s.wakes.turn_ended.get(chat).copied() != before
+        })
+    });
+}
+
 /// Ask `chat`, which is open in the middle, to start an agent, and wait for the
 /// reply to end. The agent is still working then.
 fn spawn(cx: &mut VisualTestContext, shell: &Entity<Shell>, link: &EngineLink, project: &str, chat: &str, tag: &str) {
-    pollster::block_on(link.send(project, chat, &format!("spawn tag {tag}"), MODEL)).expect("sent");
-    until(cx, "the reply running", |cx| shell.read_with(cx, |s, _| s.running.contains_key(chat)));
-    until(cx, "the reply ending", |cx| shell.read_with(cx, |s, _| !s.running.contains_key(chat)));
+    a_reply(cx, shell, chat, |_| {
+        pollster::block_on(link.send(project, chat, &format!("spawn tag {tag}"), MODEL)).expect("sent");
+    });
 }
 
 #[gpui_kit::test]
@@ -334,10 +347,10 @@ fn a_report_waits_for_its_chat_to_be_open_and_free(cx: &mut TestAppContext) {
     // A background command that ends after the reply, in the chat beside:
     // asked for, unsaid (within five minutes) and refused.
     for (name, wake) in [("asked", "yes"), ("unsaid", "unsaid"), ("quiet", "no")] {
-        pollster::block_on(link.send(&project, &first, &format!("job {name} wake {wake}"), MODEL))
-            .expect("sent");
-        until(cx, "the reply running", |cx| shell.read_with(cx, |s, _| s.running.contains_key(&first)));
-        until(cx, "the reply ending", |cx| shell.read_with(cx, |s, _| !s.running.contains_key(&first)));
+        a_reply(cx, &shell, &first, |_| {
+            pollster::block_on(link.send(&project, &first, &format!("job {name} wake {wake}"), MODEL))
+                .expect("sent");
+        });
         if wake == "no" {
             a_while(cx, Duration::from_secs(6));
             assert_eq!(told(&heard, name), 0, "not to be woken");
@@ -367,9 +380,7 @@ fn a_report_waits_for_its_chat_to_be_open_and_free(cx: &mut TestAppContext) {
         });
     });
     cx.run_until_parked();
-    cx.simulate_keystrokes("enter");
-    until(cx, "the reply running", |cx| shell.read_with(cx, |s, _| s.running.contains_key(&second)));
-    until(cx, "the reply ending", |cx| shell.read_with(cx, |s, _| !s.running.contains_key(&second)));
+    a_reply(cx, &shell, &second, |cx| cx.simulate_keystrokes("enter"));
     let with_picture = shell.read_with(cx, |s, cx| s.composer.read(cx).attached().pictures.len());
     assert_eq!(with_picture, 1, "the picture went with it");
     until(cx, "the wake after a picture", |_| told(&heard, "pictured") == 1);

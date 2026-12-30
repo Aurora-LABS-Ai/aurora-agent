@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::px;
 
 fn card(x: f32, y: f32) -> Bounds<Pixels> {
     Bounds::new(point(px(x), px(y)), size(px(120.0), px(50.0)))

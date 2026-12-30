@@ -22,9 +22,9 @@ use crate::{app_log, browser_tab};
 
 /// Each open design holds a page of the engine; the ones looked at last stay.
 const KEPT: usize = 4;
-const LOOK_EVERY: Duration = Duration::from_millis(15); // theme-exempt: a wait on the engine, not motion
+pub(crate) const LOOK_EVERY: Duration = Duration::from_millis(15); // theme-exempt: a wait on the engine, not motion
 /// A design not drawn by then is shown as it is, so that a slow one can be seen.
-const PATIENCE: Duration = Duration::from_secs(4); // theme-exempt: a wait on the engine, not motion
+pub(crate) const PATIENCE: Duration = Duration::from_secs(4); // theme-exempt: a wait on the engine, not motion
 
 /// Every page open now: the program closes them before the engine stops.
 static OPEN: Mutex<Vec<(u64, Engine)>> = Mutex::new(Vec::new());
@@ -32,6 +32,55 @@ static OPEN: Mutex<Vec<(u64, Engine)>> = Mutex::new(Vec::new());
 fn open_pages() -> std::sync::MutexGuard<'static, Vec<(u64, Engine)>> {
     OPEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
+
+/// A page of the engine that holds one design and reaches nothing. It closes
+/// when this is dropped, or with the program.
+pub(crate) struct Sheet {
+    number: u64,
+    pub page: Engine,
+}
+
+impl Sheet {
+    pub fn open(
+        (width, height): (i32, i32),
+        scale: f32,
+        painted: async_channel::Sender<()>,
+        events: async_channel::Sender<PageEvent>,
+    ) -> Self {
+        static NUMBERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let no_calls = serde_json::json!({ "source": NO_CALLS });
+        let first = vec![("Page.addScriptToEvaluateOnNewDocument".to_owned(), no_calls.to_string())];
+        let page = Engine::open("about:blank", width, height, scale, painted, events, first);
+        page.seal();
+        let number = NUMBERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        open_pages().push((number, page.clone()));
+        Self { number, page }
+    }
+}
+
+impl Drop for Sheet {
+    fn drop(&mut self) {
+        open_pages().retain(|(number, page)| {
+            let mine = *number == self.number;
+            if mine {
+                page.close();
+            }
+            !mine
+        });
+    }
+}
+
+/// What puts a design into its blank page.
+pub(crate) fn write_script(source: &str) -> String {
+    // A string of JSON is a string of JavaScript.
+    let words = serde_json::Value::String(document(source)).to_string();
+    // The blank page was there before the script for new pages was.
+    format!("{NO_CALLS}document.open();document.write({words});document.close();0")
+}
+
+/// Answers once the design is loaded and has been drawn twice.
+pub(crate) const SETTLED: &str = "new Promise(function(r){var d=function(){requestAnimationFrame(function(){requestAnimationFrame(function(){r(1)})})};\
+    document.readyState==='complete'?d():addEventListener('load',d)})";
 
 /// Close what is left. Whether there was anything.
 pub fn close_all() -> bool {
@@ -96,7 +145,7 @@ fn document(source: &str) -> String {
 }
 
 struct CanvasPage {
-    number: u64,
+    _sheet: Sheet,
     surface: Entity<Surface>,
     /// It has been drawn once; until then the panel's own colour covers it.
     there: bool,
@@ -109,13 +158,8 @@ impl CanvasPage {
     fn new(source: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (painted, paints) = async_channel::unbounded();
         let (events, happened) = async_channel::unbounded();
-        let no_calls = serde_json::json!({ "source": NO_CALLS });
-        let first = vec![("Page.addScriptToEvaluateOnNewDocument".to_owned(), no_calls.to_string())];
-        let page = Engine::open("about:blank", 1, 1, window.scale_factor(), painted, events, first);
-        page.seal();
-        static NUMBERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        let number = NUMBERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        open_pages().push((number, page.clone()));
+        let sheet = Sheet::open((1, 1), window.scale_factor(), painted, events);
+        let page = sheet.page.clone();
 
         let surface = cx.new(|cx| {
             let mut surface =
@@ -131,8 +175,7 @@ impl CanvasPage {
                 }
             }
         });
-        // A string of JSON is a string of JavaScript.
-        let words = serde_json::Value::String(document(source)).to_string();
+        let write = write_script(source);
         let load = cx.spawn(async move |this, cx| {
             let started = Instant::now();
             // The size comes with the first layout, so that the design is laid
@@ -146,14 +189,10 @@ impl CanvasPage {
             // Counted before the design goes in: one that never moves again is
             // painted once, and that picture may come before the page has settled.
             let before = page.paints();
-            // The blank page was there before the script for new pages was.
-            let write = format!("{NO_CALLS}document.open();document.write({words});document.close();0");
             if let Err(error) = page.evaluate(&write).await {
                 app_log::warn(&format!("a canvas was not loaded: {error}"));
             }
-            let settled = "new Promise(function(r){var d=function(){requestAnimationFrame(function(){requestAnimationFrame(function(){r(1)})})};\
-                document.readyState==='complete'?d():addEventListener('load',d)})";
-            if let Err(error) = page.evaluate(settled).await {
+            if let Err(error) = page.evaluate(SETTLED).await {
                 app_log::warn(&format!("a canvas did not settle: {error}"));
             }
             let laid_out = started.elapsed().as_millis();
@@ -175,25 +214,13 @@ impl CanvasPage {
             });
         });
         Self {
-            number,
+            _sheet: sheet,
             surface,
             there: false,
             seen: Instant::now(),
             _load: load,
             _events: followed,
         }
-    }
-}
-
-impl Drop for CanvasPage {
-    fn drop(&mut self) {
-        open_pages().retain(|(number, page)| {
-            let mine = *number == self.number;
-            if mine {
-                page.close();
-            }
-            !mine
-        });
     }
 }
 
@@ -224,6 +251,7 @@ pub fn offer(cx: &mut App) {
         return;
     }
     cx.set_global(Designs::default());
+    aurora_lib::native::set_canvas_camera(std::sync::Arc::new(crate::canvas_camera::Camera));
     aurora_canvas::set_live_page(
         &[aurora_canvas::Kind::Html],
         |design: &Design, window, cx| {

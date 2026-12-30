@@ -353,36 +353,6 @@ async fn capture_png(webview: &Webview) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::canvas_picture::{split_into_parts, MAX_PARTS};
-
-    fn png(width: u32, height: u32) -> Vec<u8> {
-        let image = image::DynamicImage::new_rgb8(width, height);
-        let mut bytes = std::io::Cursor::new(Vec::new());
-        image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
-        bytes.into_inner()
-    }
-
-    #[test]
-    fn a_short_canvas_is_one_part() {
-        let (parts, needed) = split_into_parts(&png(900, 700)).unwrap();
-        assert_eq!((parts.len(), needed), (1, 1));
-    }
-
-    #[test]
-    fn a_tall_canvas_is_cut_into_readable_parts_top_to_bottom() {
-        // 900 wide → parts of 1260; 3000 tall needs 3 (1260, 1260, 480).
-        let (parts, needed) = split_into_parts(&png(900, 3000)).unwrap();
-        assert_eq!((parts.len(), needed), (3, 3));
-        let last = image::load_from_memory(&parts[2]).unwrap();
-        assert_eq!((last.width(), last.height()), (900, 480));
-    }
-
-    #[test]
-    fn a_very_tall_canvas_stops_at_the_part_limit_and_says_how_many_it_needed() {
-        let (parts, needed) = split_into_parts(&png(400, 6000)).unwrap();
-        assert_eq!(parts.len(), MAX_PARTS);
-        assert_eq!(needed, 11);
-    }
 
     #[test]
     fn the_capture_page_only_believes_its_own_frame() {

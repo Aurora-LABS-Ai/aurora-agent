@@ -126,7 +126,8 @@
   const picture = (el) => {
     const own = [...el.children].find((child) => child.matches("k-art, svg, [art]"));
     if (own && own.localName === "k-art") return own;
-    if (own) { const art = h("k-art"); art.append(own); return art; }
+    // A picture with a shape of its own keeps it (kit.css), whatever the width.
+    if (own) { const art = h("k-art", { "data-own": own.matches("svg[viewBox]") }); art.append(own); return art; }
     return say(el, "art") && h("k-art", { of: say(el, "art") });
   };
 

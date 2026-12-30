@@ -93,7 +93,7 @@ impl Render for InlineDocument {
                 match version {
                     None => Vec::new(),
                     Some(version) if self.source => {
-                        vec![body::source(&record.id, record.kind, &version.content, cx)]
+                        vec![body::source(&record.id, record.kind, &version.content, window, cx)]
                     }
                     Some(version) if record.kind.is_live() => {
                         let page = Page {

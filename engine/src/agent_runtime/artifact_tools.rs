@@ -1,7 +1,8 @@
-//! `present_artifact` and `read_artifact` for a client with no web page (the
-//! native window). In today's desktop app the window's own code runs these two
-//! (`services/tools/aurora-tools.ts`); this is the same behaviour and the same
-//! result text, saving through [`super::artifacts`].
+//! `present_artifact`, `read_artifact` and `canvas_screenshot` for a client with no
+//! web page (the native window). In today's desktop app the window's own code runs
+//! them (`services/tools/aurora-tools.ts`); this is the same behaviour and the same
+//! result text, saving through [`super::artifacts`]. A picture is taken with the
+//! camera the window gave ([`CanvasCamera`]).
 //!
 //! Mermaid and React sources must be drawn or compiled before they are saved,
 //! and only a web engine can do that, so both are refused here with the reason.
@@ -15,16 +16,18 @@ use serde_json::{json, Value};
 use super::api_client::ToolSchema;
 use super::artifacts::{
     load_bundle_unlocked, lock_artifacts, upsert, ArtifactKind, ArtifactRecord,
-    ArtifactTextPatch, ArtifactUpsertRequest,
+    ArtifactTextPatch, ArtifactUpsertRequest, ArtifactVersion, ThreadArtifactBundle,
 };
 use super::ipc::AllowedTool;
-use super::session_store::SessionStore;
+use super::session_store::{screenshots_dir_in, SessionStore};
 use super::tool_executor::{ToolContext, ToolError, ToolExecutor, ToolRegistry};
+use crate::services::canvas_picture::{self, CanvasCamera};
 
 const PRESENT: &str = "present_artifact";
 const READ: &str = "read_artifact";
+const LOOK: &str = "canvas_screenshot";
 
-/// Run the two document tools in the engine for this turn, in the slots the
+/// Run the document tools in the engine for this turn, in the slots the
 /// turn already has, with the same definitions the model was given, and answer
 /// the canvas guide with this window's own.
 ///
@@ -33,7 +36,7 @@ const READ: &str = "read_artifact";
 /// and the terminal. What this window's canvas does differently is said in the
 /// message's source note (`turn_driver::client_note`) and in the guide's answer.
 pub fn run_in_engine(registry: &ToolRegistry, tools: &[AllowedTool], store: &Arc<SessionStore>) {
-    for tool in tools.iter().filter(|t| t.name == PRESENT || t.name == READ) {
+    for tool in tools.iter().filter(|t| matches!(t.name.as_str(), PRESENT | READ | LOOK)) {
         if registry.get(&tool.name).is_some() {
             registry.register(Arc::new(ArtifactTool {
                 tool: tool.clone(),
@@ -68,6 +71,11 @@ impl ToolExecutor for ArtifactTool {
 
     async fn execute(&self, input: Value, context: &ToolContext) -> Result<String, ToolError> {
         let (store, thread) = (self.store.clone(), context.thread_id.clone());
+        if self.tool.name == LOOK {
+            return look(&store, &thread, &input, canvas_picture::camera().as_deref())
+                .await
+                .map_err(ToolError::Execution);
+        }
         let presenting = self.tool.name == PRESENT;
         tokio::task::spawn_blocking(move || {
             if presenting {
@@ -299,13 +307,32 @@ fn read(store: &SessionStore, thread: &str, input: &Value) -> Result<String, Str
         return Ok(json!({ "success": true, "artifacts": artifacts, "message": message }).to_string());
     }
 
+    let (artifact, version) = named(READ, &bundle, artifact_id, version_tag)?;
+    let mut answer = json!({ "success": true, "artifactId": artifact_id, "title": artifact.title,
+        "kind": kind_name(artifact), "versionTag": version.tag });
+    if query.is_empty() {
+        answer["content"] = json!(version.content);
+    } else {
+        answer["query"] = json!(query);
+        answer["excerpts"] = json!(excerpts(&version.content, query, context as usize));
+    }
+    Ok(answer.to_string())
+}
+
+/// The document and version a tool was asked for; the newest with no version named.
+fn named<'a>(
+    tool: &str,
+    bundle: &'a ThreadArtifactBundle,
+    artifact_id: &str,
+    version_tag: &str,
+) -> Result<(&'a ArtifactRecord, &'a ArtifactVersion), String> {
     let Some(artifact) = bundle.artifacts.iter().find(|a| a.id == artifact_id) else {
         let known: Vec<&str> = bundle.artifacts.iter().map(|a| a.id.as_str()).collect();
         return Err(if known.is_empty() {
-            format!("read_artifact: artifact '{artifact_id}' does not exist; this conversation has no artifacts yet")
+            format!("{tool}: artifact '{artifact_id}' does not exist; this conversation has no artifacts yet")
         } else {
             format!(
-                "read_artifact: artifact '{artifact_id}' does not exist. This conversation has: {}",
+                "{tool}: artifact '{artifact_id}' does not exist. This conversation has: {}",
                 known.join(", ")
             )
         });
@@ -317,19 +344,63 @@ fn read(store: &SessionStore, thread: &str, input: &Value) -> Result<String, Str
     };
     let Some(version) = version else {
         let wanted = if version_tag.is_empty() { "latest" } else { version_tag };
-        return Err(format!(
-            "read_artifact: version '{wanted}' does not exist for '{artifact_id}'"
-        ));
+        return Err(format!("{tool}: version '{wanted}' does not exist for '{artifact_id}'"));
     };
-    let mut answer = json!({ "success": true, "artifactId": artifact_id, "title": artifact.title,
-        "kind": kind_name(artifact), "versionTag": version.tag });
-    if query.is_empty() {
-        answer["content"] = json!(version.content);
-    } else {
-        answer["query"] = json!(query);
-        answer["excerpts"] = json!(excerpts(&version.content, query, context as usize));
+    Ok((artifact, version))
+}
+
+/// `canvas_screenshot`: a saved canvas drawn out of sight and photographed. It
+/// need not be open, and nothing on the person's screen moves. A text document
+/// has nothing to photograph; what could not be drawn of its layout parts is said.
+async fn look(
+    store: &Arc<SessionStore>,
+    thread: &str,
+    input: &Value,
+    camera: Option<&dyn CanvasCamera>,
+) -> Result<String, String> {
+    let artifact_id = text(input, "artifactId");
+    if artifact_id.is_empty() {
+        return Err(format!("{LOOK}: artifactId is required"));
     }
-    Ok(answer.to_string())
+    let bundle = {
+        let (store, thread) = (store.clone(), thread.to_owned());
+        tokio::task::spawn_blocking(move || {
+            let _guard = lock_artifacts()?;
+            load_bundle_unlocked(&store, &thread)
+        })
+        .await
+        .map_err(|error| format!("{LOOK}: the documents were not read: {error}"))??
+    };
+    let (artifact, version) = named(LOOK, &bundle, artifact_id, text(input, "versionTag"))?;
+    let (title, tag) = (&artifact.title, &version.tag);
+    let Some(camera) = camera else {
+        return Err(format!("{LOOK}: this window cannot draw a canvas out of sight. Nothing was photographed."));
+    };
+    if !matches!(artifact.kind, ArtifactKind::Html | ArtifactKind::Svg) {
+        let problems = camera.problems(&version.content);
+        let drawn = if problems.is_empty() {
+            "Everything in it could be drawn.".to_string()
+        } else {
+            format!("These parts of it could not be drawn as written:\n- {}", problems.join("\n- "))
+        };
+        return Ok(format!(
+            "“{title}” {tag} is a text document, so there is no picture of it; read_artifact returns its source. {drawn}"
+        ));
+    }
+    let asked = match &input["width"] {
+        Value::String(n) => n.trim().parse::<u64>().ok(),
+        n => n.as_u64(),
+    };
+    let width = asked
+        .and_then(|n| u32::try_from(n).ok())
+        .unwrap_or(canvas_picture::DEFAULT_WIDTH)
+        .clamp(canvas_picture::MIN_WIDTH, canvas_picture::MAX_WIDTH);
+    let shots = camera
+        .photograph(&version.content, artifact.kind == ArtifactKind::Svg, width)
+        .await
+        .map_err(|error| format!("{LOOK}: “{title}” {tag} was not photographed: {error}"))?;
+    let folder = screenshots_dir_in(store.dir(), thread, store.layout());
+    canvas_picture::result_of_designs(&shots, title, tag, width, Some(&folder))
 }
 
 #[cfg(test)]

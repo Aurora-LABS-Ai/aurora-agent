@@ -2,6 +2,7 @@
    and takes no column from it. One bar, for whatever scrolls under the pointer. */
 (() => {
   const bar = document.createElement("div");
+  bar.dataset.auroraBar = ""; // left out of the agent's pictures (canvas_camera.rs)
   const look = (over) => {
     bar.style.cssText = `all:initial;position:fixed;z-index:2147483647;width:6px;border-radius:3px;background:rgba(128,128,128,${over ? 0.85 : 0.6});display:none`;
   };

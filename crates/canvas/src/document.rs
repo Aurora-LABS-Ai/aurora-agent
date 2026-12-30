@@ -352,7 +352,7 @@ impl Document {
         };
         let id = format!("{}:{}", record.id, version.tag);
         if self.source || !record.kind.has_preview() {
-            return vec![body::source(&id, record.kind, &version.content, cx)];
+            return vec![body::source(&id, record.kind, &version.content, window, cx)];
         }
         if record.kind.is_live() {
             let page = Page {

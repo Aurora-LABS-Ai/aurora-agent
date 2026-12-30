@@ -97,6 +97,73 @@ fn a_page_of_parts_alone_is_put_in_its_fence() {
     }
 }
 
+/// Draws nothing: says what it was asked, as a picture one pixel wide per CSS pixel.
+struct MadeUpCamera;
+
+#[async_trait]
+impl CanvasCamera for MadeUpCamera {
+    async fn photograph(
+        &self,
+        source: &str,
+        svg: bool,
+        width: u32,
+    ) -> Result<Vec<(Option<String>, canvas_picture::CanvasCapture)>, String> {
+        if source.contains("broken") {
+            return Err("it reported no size".into());
+        }
+        let height = if svg { 200 } else { 300 };
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(width, height)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .map_err(|error| error.to_string())?;
+        Ok(vec![(None, canvas_picture::CanvasCapture {
+            png: png.into_inner(),
+            content_height: height,
+            drawn_height: height,
+            runtime_error: None,
+            height_guessed: false,
+        })])
+    }
+
+    fn problems(&self, markdown: &str) -> Vec<String> {
+        markdown.lines().filter(|line| line.contains("wrong")).map(str::to_owned).collect()
+    }
+}
+
+/// Reported by an agent on 2026-12-30: the tool was offered and answered that the
+/// conversation had to be opened in the desktop app, about a canvas just made in it.
+#[tokio::test]
+async fn a_canvas_is_photographed_without_being_open() {
+    let (_dir, store) = store();
+    let store = Arc::new(store);
+    let make = |id: &str, kind: &str, content: &str| {
+        let made = json!({ "artifactId": id, "artifactTitle": id, "artifactKind": kind, "content": content });
+        present(&store, "chat-1", &made).expect("saved");
+    };
+    make("page", "html", "<h1>hi</h1>");
+    make("bad", "html", "broken");
+    make("notes", "markdown", "# Notes\nthis is wrong");
+    let ask = |input: Value| {
+        let store = store.clone();
+        async move { look(&store, "chat-1", &input, Some(&MadeUpCamera)).await }
+    };
+
+    let seen = ask(json!({ "artifactId": "page", "width": 390 })).await.expect("a picture");
+    assert!(seen.starts_with("<aurora_image ") && seen.contains("drawn at 390px wide (300px tall)"), "{}", &seen[seen.len() - 200..]);
+    let usual = ask(json!({ "artifactId": "page" })).await.expect("a picture");
+    assert!(usual.contains("drawn at 900px wide"));
+    let text = ask(json!({ "artifactId": "notes" })).await.expect("words");
+    assert!(text.contains("is a text document") && text.contains("- this is wrong"), "{text}");
+    assert!(!text.contains("aurora_image"));
+
+    let failed = ask(json!({ "artifactId": "bad" })).await.expect_err("said");
+    assert!(failed.contains("“bad” v1 was not photographed: it reported no size"), "{failed}");
+    let gone = ask(json!({ "artifactId": "gone" })).await.expect_err("said");
+    assert!(gone.starts_with("canvas_screenshot: artifact 'gone' does not exist"), "{gone}");
+    let blind = look(&store, "chat-1", &json!({ "artifactId": "page" }), None).await.expect_err("said");
+    assert!(blind.contains("cannot draw a canvas") && !blind.contains("desktop app"), "{blind}");
+}
+
 #[test]
 fn wrong_calls_say_what_today_says() {
     let (_dir, store) = store();

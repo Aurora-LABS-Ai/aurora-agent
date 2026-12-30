@@ -379,6 +379,13 @@ impl Shell {
         if documents::made_a_document(&event) {
             aurora_canvas::changed(cx);
         }
+        // It opens beside the chat it was made in, when that is what is shown.
+        if self.page == crate::pages::Page::Home && self.selected.as_ref() == Some(&chat_id) {
+            if let Some(tab) = documents::just_made(&event) {
+                self.asked_artifact = Some(tab);
+                cx.notify();
+            }
+        }
         // Review reads the saved chat, which has a changed file's lines only
         // once the turn is over.
         if let ChatEvent::ItemUpsert { item: Item::Tool { id, call, .. }, .. } = &event {

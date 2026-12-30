@@ -5,30 +5,25 @@ use std::rc::Rc;
 use aurora_reply_layout::split::{split, Segment};
 use aurora_theme::{self as theme, Role, TextRole as _};
 use aurora_ui as ui;
-use gpui_kit::base::text::{TextView, TextViewStyle};
+use gpui_kit::base::text::TextView;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::model::{Kind, Picture};
 use crate::report::{self, Report};
 
-/// Text written by a model: its links go through the one safe way out
-/// (`ui::open_link`), and its tables look as a reply's do.
-fn markdown(id: impl Into<ElementId>, source: impl Into<SharedString>, cx: &App) -> TextView {
-    // A style of its own replaces the theme's, and the plain default is the
-    // light one: every colour is given.
-    let t = theme::get(cx);
-    let color = t.color;
-    let style = TextViewStyle::default()
-        .with_foreground(color.text)
-        .with_muted_foreground(color.text_muted)
-        .with_link(color.link)
-        .with_selection(color.selection)
-        .with_code_background(color.code_surface)
-        .with_border(color.border)
-        .with_dark(t.appearance.is_dark());
-    TextView::markdown(id, source.into())
-        .style(ui::open_tables(style, cx))
+/// Text written by a model, in the look of a reply: its links go through the
+/// one safe way out (`ui::open_link`).
+fn markdown(
+    id: impl Into<ElementId>,
+    source: impl Into<SharedString>,
+    window: &Window,
+    cx: &App,
+) -> TextView {
+    let source = source.into();
+    let style = ui::reply_style(source.trim_start().starts_with('#'), window, cx);
+    TextView::markdown(id, source)
+        .style(style)
         .selectable(true)
         .on_link_click(|href, _, window, cx| ui::open_link(href, window, cx))
 }
@@ -49,16 +44,16 @@ pub(crate) fn markdown_parts(
     window: &mut Window,
     cx: &mut App,
 ) -> Vec<AnyElement> {
-    let inline: aurora_reply_layout::Inline = Rc::new(|text, _, cx| {
+    let inline: aurora_reply_layout::Inline = Rc::new(|text, window, cx| {
         let id = SharedString::from(format!("inline:{text}"));
-        markdown(id, text.to_string(), cx).into_any_element()
+        markdown(id, text.to_string(), window, cx).into_any_element()
     });
     split(source)
         .into_iter()
         .enumerate()
         .map(|(at, part)| match part {
             Segment::Markdown(text) => {
-                markdown(SharedString::from(format!("{id}:{at}")), text, cx).into_any_element()
+                markdown(SharedString::from(format!("{id}:{at}")), text, window, cx).into_any_element()
             }
             Segment::Layout {
                 language,
@@ -106,10 +101,11 @@ fn fenced(language: &str, code: &str) -> String {
     format!("{ticks}{language}\n{code}\n{ticks}")
 }
 
-pub(crate) fn source(id: &str, kind: Kind, content: &str, cx: &App) -> AnyElement {
+pub(crate) fn source(id: &str, kind: Kind, content: &str, window: &Window, cx: &App) -> AnyElement {
     let text = markdown(
         SharedString::from(format!("source:{id}")),
         fenced(kind.language(), content),
+        window,
         cx,
     );
     div()
@@ -310,6 +306,6 @@ pub(crate) fn preview(
         Kind::Svg => vec![drawing(content, cx)],
         Kind::Image => vec![picture(content, cx)],
         // Live kinds never come here; plain text has only its source.
-        _ => vec![source(id, kind, content, cx)],
+        _ => vec![source(id, kind, content, window, cx)],
     }
 }

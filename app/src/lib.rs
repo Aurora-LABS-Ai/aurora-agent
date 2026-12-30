@@ -10,6 +10,7 @@ mod archive_rows;
 mod asks;
 mod at_files;
 mod browser_tab;
+mod canvas_camera;
 mod canvas_page;
 mod chat_actions;
 mod chat_menu;
@@ -99,6 +100,9 @@ pub fn window() {
     options.use_data_folder();
     app_log::use_sample_log(options.sample);
     crash_trace::install();
+    if let Some(file) = &options.canvas_picture {
+        return canvas_camera::try_out(file, options.canvas_width.unwrap_or(900));
+    }
     // A window already open takes this start (CEF's program asked earlier).
     if !single_start::claim() {
         return;

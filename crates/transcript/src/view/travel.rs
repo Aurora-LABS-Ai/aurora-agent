@@ -14,6 +14,10 @@ use crate::motion::{Spring, PAGE};
 pub(super) struct Travel {
     way: Spring,
     last: Option<Instant>,
+    /// The part of a pixel the way is ahead of the page, which moves by whole
+    /// ones. Dropped, it kept a fast screen's small last steps at nothing, and
+    /// the page stood short of the end, drawn again for ever.
+    owed: f32,
 }
 
 impl TranscriptView {
@@ -27,7 +31,7 @@ impl TranscriptView {
         self.remeasure_room();
         self.list.set_follow_mode(FollowMode::Normal);
         self.list.scroll_to(here);
-        self.travel = Some(Travel { way: Spring::default(), last: None });
+        self.travel = Some(Travel { way: Spring::default(), last: None, owed: 0.0 });
     }
 
     /// One frame of the way, after the rows have their places.
@@ -50,6 +54,7 @@ impl TranscriptView {
             Some(left) => {
                 let left = if left > tall * 1.05 {
                     self.list.scroll_by(px(left - tall));
+                    travel.owed = 0.0;
                     tall
                 } else {
                     left
@@ -59,9 +64,12 @@ impl TranscriptView {
                     .last
                     .replace(now)
                     .map_or(1.0 / 60.0, |last| now.saturating_duration_since(last).as_secs_f32());
-                travel.way.x = left;
+                travel.way.x = left - travel.owed;
                 travel.way.step(seconds, PAGE);
-                self.list.scroll_by(px(((left - travel.way.x) * scale).round() / scale));
+                let go = left - travel.way.x;
+                let whole = (go * scale).round() / scale;
+                travel.owed = go - whole;
+                self.list.scroll_by(px(whole));
             }
         }
         self.travel = Some(travel);

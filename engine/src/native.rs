@@ -21,6 +21,11 @@ pub use crate::host_commands::threads::{thread_list_summaries, thread_load, Thre
 pub use crate::host_events::{observe, EventSink, Events};
 pub use crate::logging::{init as init_logging, log_info, log_warn};
 pub use crate::mcp::manager::MCP_MANAGER;
+/// What `canvas_screenshot` draws a canvas with, out of sight: the window
+/// implements it and says so once.
+pub use crate::services::canvas_picture::{
+    set_camera as set_canvas_camera, CanvasCamera, CanvasCapture, MAX_HEIGHT as CANVAS_MAX_HEIGHT,
+};
 /// The browser the agent's `browser_*` tools drive: the window implements it
 /// and hands it to [`EngineHost`] as `browser`.
 pub use crate::services::browser_pages::{

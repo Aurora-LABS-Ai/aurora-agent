@@ -82,7 +82,7 @@ impl TranscriptView {
     pub(super) fn stop_at_the_end(&self) {
         let past = self.place.at() - self.place.furthest();
         // At the end already, to the pixel: the list goes on following.
-        if past > px(1.0) {
+        if past > px(1.0) { // theme-exempt: rounding, not a size
             self.list.scroll_by(-past);
         }
     }

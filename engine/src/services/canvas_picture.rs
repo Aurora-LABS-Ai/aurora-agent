@@ -7,6 +7,8 @@ use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
 
+use crate::api::aurora_image::MAX_EDGE;
+
 /// Widths a canvas may be drawn at, in CSS pixels.
 pub const MIN_WIDTH: u32 = 320;
 pub const MAX_WIDTH: u32 = 1_600;
@@ -41,6 +43,10 @@ pub trait CanvasCamera: Send + Sync {
         svg: bool,
         width: u32,
     ) -> Result<Vec<(Option<String>, CanvasCapture)>, String>;
+
+    /// What this window could not draw of a text document's layout parts
+    /// (`aurora-ui` and the other fences), as the person sees it said there.
+    fn problems(&self, markdown: &str) -> Vec<String>;
 }
 
 static CAMERA: OnceLock<Arc<dyn CanvasCamera>> = OnceLock::new();
@@ -54,23 +60,20 @@ pub fn camera() -> Option<Arc<dyn CanvasCamera>> {
     CAMERA.get().cloned()
 }
 
-/// Cut a tall capture into parts no taller than [`PART_ASPECT`] × its width,
-/// at most [`MAX_PARTS`]. A model is shown every image fitted inside 1568 px,
-/// so one 900×6000 picture would arrive 235 px wide and unreadable; parts keep
-/// text legible. Returns PNG bytes per part, top to bottom, and how many parts
-/// the whole canvas would have needed.
-pub fn split_into_parts(png: &[u8]) -> Result<(Vec<Vec<u8>>, usize), String> {
-    split_into(png, MAX_PARTS)
-}
-
-fn split_into(png: &[u8], most: usize) -> Result<(Vec<Vec<u8>>, usize), String> {
+/// Cut a tall capture into parts, top to bottom, as PNG. A model is shown every
+/// image fitted inside [`MAX_EDGE`] px, so one 900×6000 picture would arrive 235 px
+/// wide and unreadable; parts keep text legible. A part is [`PART_ASPECT`] × its
+/// width, or taller when `most` of them would not reach the end: up to
+/// `MAX_EDGE` that costs no sharpness, and a phone's width needs it.
+fn split_into(png: &[u8], most: usize) -> Result<Vec<Vec<u8>>, String> {
     let image = image::load_from_memory(png).map_err(|e| format!("could not read the capture: {e}"))?;
     let (width, height) = (image.width(), image.height());
-    let part_height = ((f64::from(width) * PART_ASPECT).round() as u32).max(1);
-    let needed = height.div_ceil(part_height).max(1) as usize;
+    let usual = (f64::from(width) * PART_ASPECT).round() as u32;
+    let to_the_end = height.div_ceil(most.max(1) as u32).min(MAX_EDGE);
+    let part_height = usual.max(to_the_end).max(1);
     let mut parts = Vec::new();
-    for index in 0..needed.min(most) {
-        let top = index as u32 * part_height;
+    for index in 0..height.div_ceil(part_height).max(1) {
+        let top = index * part_height;
         let h = part_height.min(height - top);
         let part = image.crop_imm(0, top, width, h);
         let mut bytes = std::io::Cursor::new(Vec::new());
@@ -78,13 +81,13 @@ fn split_into(png: &[u8], most: usize) -> Result<(Vec<Vec<u8>>, usize), String> 
             .map_err(|e| format!("could not encode part {}: {e}", index + 1))?;
         parts.push(bytes.into_inner());
     }
-    Ok((parts, needed))
+    Ok(parts)
 }
 
-/// The tallest a part may be, as a multiple of its width.
-pub const PART_ASPECT: f64 = 1.4;
-/// The most parts returned for one canvas.
-pub const MAX_PARTS: usize = 4;
+/// How tall a part usually is, as a multiple of its width.
+const PART_ASPECT: f64 = 1.4;
+/// The most parts shown for one canvas; what is left is saved beside them.
+const MAX_PARTS: usize = 4;
 
 /// The tool result the model reads: one `<aurora_image>` marker per part (saved
 /// in `screenshots`, the conversation's folder, like a browser capture) and a
@@ -134,25 +137,30 @@ fn told(
     screenshots: Option<&Path>,
     most: usize,
 ) -> Result<(String, String), String> {
-    let (parts, needed) = split_into(&shot.png, most)?;
+    let parts = split_into(&shot.png, most)?;
     let total = parts.len();
+    let shown = total.min(most);
     let mut markers = String::new();
-    let mut saved = Vec::new();
+    let (mut saved, mut unseen) = (Vec::new(), Vec::new());
     for (index, part) in parts.into_iter().enumerate() {
         let (jpeg, width, height) = crate::api::aurora_image::encode_for_vision(part);
-        let src = match screenshots {
-            Some(dir) => match crate::services::browser_pages::save_screenshot(dir, &jpeg) {
-                Ok(path) => {
-                    saved.push(path.clone());
-                    format!(" src=\"{}\"", crate::api::aurora_image::escape_attr(&path))
-                }
-                Err(reason) => {
-                    crate::logging::log_warn("canvas.screenshot", &format!("not saved: {reason}"));
-                    String::new()
-                }
-            },
-            None => String::new(),
+        let path = match screenshots.map(|dir| crate::services::browser_pages::save_screenshot(dir, &jpeg)) {
+            Some(Ok(path)) => Some(path),
+            Some(Err(reason)) => {
+                crate::logging::log_warn("canvas.screenshot", &format!("not saved: {reason}"));
+                None
+            }
+            None => None,
         };
+        if index >= shown {
+            unseen.extend(path);
+            continue;
+        }
+        let src = path
+            .as_deref()
+            .map(|path| format!(" src=\"{}\"", crate::api::aurora_image::escape_attr(path)))
+            .unwrap_or_default();
+        saved.extend(path);
         let name = if total > 1 {
             format!("{title} ({}/{total})", index + 1)
         } else {
@@ -175,10 +183,14 @@ fn told(
         caption.push_str(&format!(", in {total} parts top to bottom"));
     }
     caption.push('.');
-    if needed > total {
-        caption.push_str(&format!(
-            "\nOnly the first {total} of {needed} parts are shown; the rest of the canvas is below them."
-        ));
+    if total > shown {
+        caption.push_str(&match shown {
+            1 => "\nOnly the first is shown here.".to_string(),
+            shown => format!("\nOnly the first {shown} are shown here."),
+        });
+        if !unseen.is_empty() {
+            caption.push_str(&format!(" See the rest with file_read: {}", unseen.join(", ")));
+        }
     }
     if shot.content_height > shot.drawn_height {
         caption.push_str(&format!(
@@ -235,6 +247,39 @@ mod tests {
         for name in ["Red: Bold", "Red: Quiet", "Red: Playful"] {
             assert!(text.contains(&format!("Screenshot of canvas “{name}” v1")), "{name}");
         }
-        assert!(text.contains("Only the first 1 of 3 parts are shown"));
+        assert!(text.contains("in 2 parts top to bottom.\nOnly the first is shown here."));
+    }
+
+    fn sizes(png: &[u8], most: usize) -> Vec<(u32, u32)> {
+        let parts = split_into(png, most).unwrap();
+        parts.iter().map(|part| image::load_from_memory(part).unwrap()).map(|p| (p.width(), p.height())).collect()
+    }
+
+    #[test]
+    fn a_canvas_is_cut_into_readable_parts_to_its_very_end() {
+        assert_eq!(sizes(&shot(900, 700).png, MAX_PARTS), [(900, 700)]);
+        assert_eq!(sizes(&shot(900, 3000).png, MAX_PARTS), [(900, 1260), (900, 1260), (900, 480)]);
+        // A phone's width used to stop at 2184 of its 4814 px.
+        let phone = sizes(&shot(390, 4814).png, MAX_PARTS);
+        assert_eq!((phone.len(), phone.iter().map(|part| part.1).sum::<u32>()), (4, 4814));
+        // The tallest that is drawn, at every width: all of it, and none made smaller.
+        for width in [MIN_WIDTH, 390, DEFAULT_WIDTH] {
+            let parts = sizes(&shot(width, MAX_HEIGHT).png, MAX_PARTS);
+            assert!(parts.len() <= MAX_PARTS && parts.iter().all(|part| part.1 <= MAX_EDGE), "{width}: {parts:?}");
+        }
+    }
+
+    #[test]
+    fn what_is_not_shown_is_saved_and_named() {
+        let folder = tempfile::tempdir().unwrap();
+        let designs = ["Bold", "Quiet", "Playful"].map(|name| (Some(name.to_string()), shot(390, 3000)));
+        let text = result_of_designs(&designs, "Red", "v1", 390, Some(folder.path())).unwrap();
+        assert_eq!(text.matches("<aurora_image ").count(), 3);
+        assert_eq!(text.matches("See the rest with file_read: ").count(), 3);
+        let files: Vec<_> = std::fs::read_dir(folder.path()).unwrap().map(|file| file.unwrap().path()).collect();
+        assert_eq!(files.len(), 6);
+        for file in files {
+            assert!(text.contains(file.to_str().unwrap()), "{file:?} is not named");
+        }
     }
 }

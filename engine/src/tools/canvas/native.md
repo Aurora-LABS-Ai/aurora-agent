@@ -63,7 +63,7 @@ every piece. A page led by a colour has it in large areas: `on="main"` on the bo
 - `<k-art of>`: a drawn picture, also as `art` on a hero or card: `sun`, `hills`, `sea`, `city`,
   `cup`, `beans`, `leaf`, `bread`, `bottle`, `house`, `person`, `music`, `screen`, `map`, `waves`,
   `stripes`, `shapes`. For anything else put your own `<svg>` in the hero or card; it takes the place
-  of `art`. Use `var(--a1)` to `var(--a4)` in it for the design's own colours.
+  of `art`. With a `viewBox` it keeps its shape at every width. Use `var(--a1)` to `var(--a4)` in it for the design's own colours.
 
 Every section takes a `name` a link can lead to, and your own content inside it. A button says
 `done` when pressed if you give it one, else it leads to the piece named in `to`, else onward.

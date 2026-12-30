@@ -26,6 +26,24 @@ pub use inline::InlineDocument;
 pub use live::{set_live_page, Page};
 pub use model::Kind;
 
+/// What cannot be drawn of a text document's layout parts, in the words the
+/// document itself shows under them. Empty when all of it is drawn.
+pub fn problems(markdown: &str) -> Vec<String> {
+    use aurora_reply_layout::{lang, parse_fence, parse_ui, split};
+    split::split(markdown)
+        .into_iter()
+        .flat_map(|part| match part {
+            split::Segment::Markdown(_) => Vec::new(),
+            split::Segment::Layout { language, source, closed } if language == lang::LANGUAGE => {
+                parse_ui(&source, closed, &HashMap::new()).problems
+            }
+            split::Segment::Layout { language, source, closed } => {
+                parse_fence(&language, &source, closed).map(|block| block.problems).unwrap_or_default()
+            }
+        })
+        .collect()
+}
+
 /// A document somebody asked to open.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OpenDocument {

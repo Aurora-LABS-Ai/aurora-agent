@@ -149,9 +149,11 @@ Copy-Item -LiteralPath (Join-Path $ProfileDir 'aurora_app.dll') -Destination (Jo
 foreach ($name in 'rg.exe', 'quantum-speech.exe') {
     Copy-Item -LiteralPath (Join-Path $ProfileDir $name) -Destination $dest.FullName
 }
-foreach ($pattern in '*.dll', '*.pak', '*.dat', '*.bin', 'vk_swiftshader_icd.json', 'CREDITS.html', 'LICENSE.txt', 'locales') {
+foreach ($pattern in '*.dll', '*.pak', '*.dat', '*.bin', 'vk_swiftshader_icd.json', 'CREDITS.html', 'locales') {
     Copy-Item -Path (Join-Path $cef $pattern) -Destination $dest.FullName -Recurse
 }
+# Chromium that the build downloaded by itself comes without its license.
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'CHROMIUM-LICENSE.txt') -Destination (Join-Path $dest.FullName 'LICENSE.txt')
 if ($Console) {
     Copy-Item -LiteralPath $Console -Destination (Join-Path $dest.FullName 'aurora.exe')
 } else {

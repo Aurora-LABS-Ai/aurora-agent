@@ -65,7 +65,8 @@ k-board[look=terminal] { --display: Consolas, monospace; --text: Consolas, monos
 .k-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 28px; padding: 16px var(--room) }
 .k-bar .k-brand { margin-right: auto; font: var(--weight) 22px/1.2 var(--display); letter-spacing: var(--track); text-transform: var(--case) }
 .k-bar nav { display: flex; flex-wrap: wrap; gap: 6px 22px }
-@container (max-width: 520px) { .k-bar nav { order: 1; width: 100% } }
+/* A long name goes on a second line and leaves the button its place beside it. */
+@container (max-width: 520px) { .k-bar nav { order: 1; width: 100% } .k-bar .k-brand { flex: 1 1 0; min-width: 0 } }
 .k-bar nav a { color: inherit; text-decoration: none; padding: 6px 0; box-shadow: inset 0 0 0 transparent }
 .k-bar nav a:is(:hover, :focus-visible) { outline: 0; box-shadow: inset 0 -2px 0 currentColor }
 .k-bar .k-go { min-height: 38px; padding: 8px 16px; font-size: 15px }
@@ -86,6 +87,10 @@ k-board[look=terminal] { --display: Consolas, monospace; --text: Consolas, monos
   .k-hero[data-layout=split] h1 { font-size: clamp(38px, calc(var(--big) * .72), var(--big-most)) }
   .k-hero[data-layout=split] k-art { height: 100%; min-height: 380px }
 }
+/* The design's own picture sets the height, and the colour behind it is its own: a fixed frame cut
+   it off, or stood out beside it. */
+.k-hero:not([data-layout=cover]) k-art[data-own] { height: auto; min-height: 0; max-height: none; background: none }
+.k-hero:not([data-layout=cover]) k-art[data-own] > svg { height: auto; max-height: 640px; background: var(--sky); border-radius: var(--radius) }
 
 .k-cards { display: grid; gap: var(--gap); grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)) }
 @container (min-width: 720px) {
@@ -146,7 +151,7 @@ k-board[look=terminal] { --display: Consolas, monospace; --text: Consolas, monos
 .k-foot b { font: var(--weight) 22px/1.2 var(--display); letter-spacing: var(--track); text-transform: var(--case) }
 
 k-art { overflow: hidden; background: var(--sky); position: relative }
-k-art > svg { width: 100%; height: 100% }
+k-art > svg { display: block; width: 100%; height: 100%; max-height: 100% }
 
 .k-row { display: flex; flex-wrap: wrap; gap: clamp(20px, 4cqi, 48px); align-items: flex-start; justify-content: center }
 .k-row:has(> k-arrow) { gap: clamp(56px, 17cqi, 170px); align-items: center }

@@ -1,10 +1,5 @@
 # Changes
 
-## Next
-
-- An update no longer stops with "Access is denied" while another program, such as Claude
-  Code, uses Aurora's `aurora.exe`.
-
 ## 1.0.0
 
 The first release of Aurora Agent as a native Windows app, written in Rust.
@@ -13,6 +8,8 @@ The first release of Aurora Agent as a native Windows app, written in Rust.
   commands and uses a terminal, and shows every step.
 - Review: every change side by side, before you keep it.
 - A Chromium tab that you and the agent can both use.
+- Canvas: documents and designs the agent makes open beside the chat, and it can look at
+  its own designs.
 - Helper agents for large tasks, Plan mode, and a chat without a project.
 - Mini: one chat in a small window on top of your other programs.
 - Models by API key, by subscription, or on your own PC with LM Studio and Ollama.

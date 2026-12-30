@@ -21,7 +21,9 @@ async-channel = "2"
 # The engine's Claude Code functions, which have no command (guarded_host),
 # and the runtime they run on. The same build the engine link uses.
 aurora = { path = "../engine", default-features = false, features = ["cpu-only"] }
-tokio = { version = "1", features = ["rt"] }
+tokio = { version = "1", features = ["rt", "time"] }
+# Joins the views of a long canvas into one picture (`canvas_camera.rs`).
+image = { version = "0.25", default-features = false, features = ["png"] }
 aurora-browser = { path = "../crates/browser" }
 aurora-save-gate = { path = "../crates/save-gate" }
 chrono = { version = "0.4", features = ["clock"] }
@@ -62,8 +64,6 @@ rusqlite = { version = "0.38", features = ["bundled"] }
 aurora-models = { path = "../crates/models", features = ["sample"] }
 # Waits for the engine link in `tests/engine_turns.rs`.
 pollster = "0.4"
-# Makes the made-up picture of `tests/retry_safety.rs`.
-image = { version = "0.25", default-features = false, features = ["png"] }
 # Headless windows that take real key events (`src/key_tests.rs`).
 gpui-kit = { version = "=1.1.0", features = ["syntect", "test-support"] }
 

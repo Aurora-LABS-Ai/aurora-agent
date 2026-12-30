@@ -209,11 +209,13 @@ fn only_the_theme_writes_colours_fonts_sizes_corners_and_durations() {
         }
         let text = fs::read_to_string(file).unwrap();
         // A time in a crate that draws nothing is a timeout, not motion, and so
-        // are the times and sizes of a test (`tests.rs`, `tests_*.rs`, `*_tests.rs`).
-        let test_file = file
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .is_some_and(|stem| stem == "tests" || stem.starts_with("tests_") || stem.ends_with("_tests"));
+        // are the times and sizes of a test (`tests.rs`, `tests_*.rs`, `*_tests.rs`,
+        // and what is in a `tests` folder).
+        let test_file = file.components().any(|part| part.as_os_str() == "tests")
+            || file
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .is_some_and(|stem| stem == "tests" || stem.starts_with("tests_") || stem.ends_with("_tests"));
         let draws = draws_a_window(file);
         if file
             .file_stem()

@@ -46,6 +46,10 @@ pub struct Options {
     pub memory_check: bool,
     /// Open and close the web panel this many times on made-up data, then quit.
     pub web_cycles: Option<u32>,
+    /// Photograph this design as `canvas_screenshot` does, then quit: no window.
+    pub canvas_picture: Option<String>,
+    /// How wide to draw it; 900 when not said.
+    pub canvas_width: Option<u32>,
 }
 
 impl Options {
@@ -92,6 +96,8 @@ impl Options {
                 "--home" => options.home = true,
                 "--command-center" => options.command_center = true,
                 "--log-commands" => options.log_commands = true,
+                "--canvas-picture" => options.canvas_picture = args.next(),
+                "--canvas-width" => options.canvas_width = args.next().and_then(|n| n.parse().ok()),
                 "--web-cycles" => {
                     options.web_cycles = args.next().and_then(|n| n.parse().ok());
                     options.sample = true;
