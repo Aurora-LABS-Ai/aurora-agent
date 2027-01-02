@@ -232,6 +232,15 @@ pub(crate) fn streaks(days: &[Day], today: NaiveDate) -> (u64, u64) {
 
 /// `(this month's requests, last month's to the same day, percent change)`.
 pub(crate) fn month_pace(days: &[Day], today: NaiveDate) -> (u64, u64, Option<i64>) {
+    pace(days, today, |day| day.turns)
+}
+
+/// The same comparison for any figure of a day.
+pub(crate) fn pace(
+    days: &[Day],
+    today: NaiveDate,
+    figure: impl Fn(&Day) -> u64,
+) -> (u64, u64, Option<i64>) {
     let (previous_year, previous_month) = if today.month() == 1 {
         (today.year() - 1, 12)
     } else {
@@ -241,11 +250,11 @@ pub(crate) fn month_pace(days: &[Day], today: NaiveDate) -> (u64, u64, Option<i6
     for day in days {
         let Some(date) = day_of(&day.date) else { continue };
         if (date.year(), date.month()) == (today.year(), today.month()) {
-            now += day.turns;
+            now += figure(day);
         } else if (date.year(), date.month()) == (previous_year, previous_month)
             && date.day() <= today.day()
         {
-            before += day.turns;
+            before += figure(day);
         }
     }
     let change = (before > 0)
@@ -309,7 +318,8 @@ pub(crate) fn tokens(n: u64) -> String {
         0..=999 => n.to_string(),
         1_000..=999_999 => scaled(1e3, "K"),
         1_000_000..=999_999_999 => scaled(1e6, "M"),
-        _ => scaled(1e9, "B"),
+        1_000_000_000..=999_999_999_999 => scaled(1e9, "B"),
+        _ => scaled(1e12, "T"),
     }
 }
 
@@ -390,6 +400,10 @@ mod tests {
         let days = [day("2026-02-05", 10), day("2026-02-20", 99), day("2026-03-02", 15)];
         assert_eq!(month_pace(&days, today()), (15, 10, Some(50)));
         assert_eq!(month_pace(&[], today()).2, None);
+        // Any figure of a day is compared the same way: 110 tokens on each.
+        let billed = |d: &Day| d.input_tokens + d.output_tokens;
+        assert_eq!(pace(&days[..1], today(), billed), (0, 110, Some(-100)));
+        assert_eq!(pace(&days, today(), billed), (110, 110, Some(0)));
     }
 
     #[test]
@@ -397,6 +411,9 @@ mod tests {
         assert_eq!(tokens(999), "999");
         assert_eq!(tokens(1_000), "1K");
         assert_eq!(tokens(12_345_678), "12.3M");
+        assert_eq!(tokens(3_720_000_000), "3.7B");
+        assert_eq!(tokens(1_010_500_000_000), "1T");
+        assert_eq!(tokens(9_996_000_000_000), "10T");
         assert_eq!(usd(0.0), "$0");
         assert_eq!(usd(0.004), "<$0.01");
         assert_eq!(usd(4.5), "$4.50");

@@ -1,10 +1,10 @@
-//! The chips the window places (`aurora_panels::chips`): the chat's checklist
-//! and sub-agents in the header, and the project's background runs under the
+//! The chips the window places (`aurora_panels::chips`): the chat's checklist,
+//! sub-agents and code index in the header, and the project's background runs under the
 //! message box. Each draws nothing while there is nothing to show.
 
 use aurora_engine_link::EngineLink;
 use aurora_panels::chips::{
-    AgentsEvent, BackgroundRuns, Checklist, RunStatus, RunsEvent, SubAgents, SubagentRail,
+    AgentsEvent, BackgroundRuns, Checklist, CodeIndex, RunStatus, RunsEvent, SubAgents, SubagentRail,
 };
 use aurora_transcript::RunState;
 use gpui_kit::{AppContext as _, Context, Entity, Window};
@@ -36,7 +36,26 @@ impl Shell {
         self.runs = Some(runs);
     }
 
+    /// It takes a place in the header only while it has something to say.
+    fn place_code_index(&mut self, index: Entity<CodeIndex>, cx: &mut Context<Self>) {
+        let mut had = false;
+        cx.observe(&index, move |_, index, cx| {
+            let has = index.read(cx).is_shown();
+            if has != had {
+                had = has;
+                cx.notify();
+            }
+        })
+        .detach();
+        self.code_index = Some(index);
+    }
+
     pub fn make_chips(&mut self, link: EngineLink, cx: &mut Context<Self>) {
+        // Indexing is asked for the way Settings asks for it, not as a chat.
+        if let Some(host) = self.page_host() {
+            let index = cx.new(|_| CodeIndex::new(host));
+            self.place_code_index(index, cx);
+        }
         let host = Guarded::open(link, self.options.log_commands);
         self.checklist = Some(cx.new(|cx| Checklist::new(host.clone(), cx)));
         self.sub_agents = Some(cx.new(|cx| SubAgents::new(host.clone(), cx)));
@@ -118,6 +137,11 @@ impl Shell {
             .as_ref()
             .and_then(|id| self.rail.find(id))
             .map(|(project, _)| project.root.clone());
+        if let Some(index) = &self.code_index {
+            // Aurora Chat works in no project.
+            let root = root.clone().filter(|_| !self.chat_surface());
+            index.update(cx, |index, cx| index.set_project(root, running, cx));
+        }
         if let Some(checklist) = &self.checklist {
             checklist.update(cx, |list, cx| list.set_chat(chat.clone(), running, cx));
         }

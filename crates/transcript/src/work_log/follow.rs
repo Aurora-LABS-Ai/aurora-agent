@@ -15,6 +15,10 @@ const GROW_SPEED: f32 = 480.0;
 const GROW_STEP: f32 = 8.0;
 /// Today's default glide length gives this stiffness.
 pub const STIFFNESS: f32 = 11.5;
+/// How quickly a turn of the wheel is taken up (1/s): direct, lightly smoothed.
+/// The chat page moves by the same number (`view/wheel.rs`), so one wheel feels
+/// one way in a card and beside it.
+pub const WHEEL: f32 = 26.0;
 
 /// `px` on the device pixel grid.
 pub fn to_device_pixels(px: f32, scale: f32) -> f32 {
@@ -116,6 +120,12 @@ impl Scroll {
 
     pub fn offset(&self) -> f32 {
         self.y
+    }
+
+    /// What is in view now and on the way to where the rows are going, from
+    /// their top.
+    pub fn sight(&self) -> std::ops::Range<f32> {
+        self.y.min(self.target)..self.y.max(self.target) + self.limit
     }
 
     /// The saved glide: its length, or `None` for no glide at all.
@@ -311,7 +321,7 @@ impl Scroll {
                 follow_step(self.y, self.velocity, self.target, dt, self.stiffness());
         } else {
             // The reader's wheel: direct, lightly smoothed.
-            self.y += (self.target - self.y) * (1.0 - (-26.0 * dt).exp());
+            self.y += (self.target - self.y) * (1.0 - (-WHEEL * dt).exp());
             self.velocity = 0.0;
             if (self.target - self.y).abs() < 0.25 {
                 self.y = self.target;

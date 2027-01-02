@@ -6,6 +6,10 @@
 //! moves while it is read. Once the reply fills the view the page follows its
 //! end. The reader's own scroll takes the page out of these hands at once.
 //!
+//! A question that has gone out above the view stays gone: when the turn ends
+//! and its card folds, the page stops at the line under the question. Only the
+//! reader scrolling up brings it back.
+//!
 //! Only the person's message moves the page. A turn that something else starts
 //! (a background command ending, a helper's report) leaves a reader who has
 //! scrolled up where they are.
@@ -16,7 +20,7 @@ use aurora_chat_model::Picture;
 use aurora_theme as theme;
 use gpui_kit::*;
 
-use super::{now_ms, State, TranscriptView};
+use super::{now_ms, TranscriptView};
 use crate::chat::{Opener, SENDING};
 use crate::mentions::Chip;
 use crate::motion::{Spring, PAGE};
@@ -50,6 +54,10 @@ pub(super) struct Question {
     tall: f32,
     /// From its top to the end of its reply.
     whole: f32,
+    /// It went out above the view: the page is held at the line under it.
+    gone: bool,
+    /// Gone, and the page is at the end of the chat: not painted in this frame.
+    away: bool,
 }
 
 impl Question {
@@ -66,7 +74,24 @@ impl Question {
             past: 0.0,
             tall: 0.0,
             whole: 0.0,
+            gone: false,
+            away: false,
         }
+    }
+
+    /// The same one, standing where the page is held at it.
+    fn standing(&self) -> Self {
+        Self {
+            tall: self.tall,
+            whole: self.whole,
+            gone: self.gone,
+            ..Self::new(self.id.clone(), true)
+        }
+    }
+
+    /// How far under its top the page is held.
+    fn lead(&self) -> f32 {
+        if self.gone { self.tall } else { 0.0 }
     }
 }
 
@@ -88,6 +113,8 @@ impl TranscriptView {
         if !self.chat.ask(text, pictures, now_ms()) {
             return;
         }
+        // What waited for the last reply is this message now.
+        self.forget_waiting(chat, cx);
         if !chips.is_empty() {
             self.chips.insert(SENDING.into(), chips);
         }
@@ -174,6 +201,7 @@ impl TranscriptView {
     /// The page stops following and stays exactly here.
     fn hold_still(&mut self) {
         (self.glide, self.clicked, self.travel) = (None, None, None);
+        self.wheel = None;
         let held = self.list.logical_scroll_top();
         self.list.set_follow_mode(FollowMode::Normal);
         if held.item_ix < self.list.item_count() {
@@ -193,7 +221,7 @@ impl TranscriptView {
 
     fn carry_up(&mut self, id: String) {
         // On the way another question's turn is at the top: nothing pins.
-        self.head.reset(State::Hidden);
+        self.head.reset();
         self.question = Some(Question::new(id, false));
     }
 
@@ -203,24 +231,25 @@ impl TranscriptView {
         self.remeasure_room();
     }
 
-    /// Leaving the chat with its newest question at the top: which one, to find
-    /// it so again.
+    /// Leaving the chat with its newest question at the top, or gone above a
+    /// reply that fills the view: which one, to find it so again.
     pub(super) fn note_question(&mut self) {
-        let Some(question) = self.question.take().filter(|question| question.hold == Hold::Held) else {
+        let Some(question) = self.question.take().filter(|question| question.hold != Hold::Left) else {
             return;
         };
-        self.asked.insert(self.chat.id.clone(), question.id);
+        self.asked.insert(self.chat.id.clone(), question);
     }
 
     /// Back in a chat that was left so.
     pub(super) fn find_question(&mut self) {
-        let Some(id) = self.asked.remove(&self.chat.id) else { return };
+        let Some(question) = self.asked.remove(&self.chat.id) else { return };
         let newest = self.entries.iter().rev().find_map(|entry| match entry {
             Entry::User { id, .. } => Some(id),
             _ => None,
         });
-        if newest == Some(&id) {
-            self.question = Some(Question::new(id, true));
+        if newest == Some(&question.id) {
+            // With the view full the page follows the end, as it did.
+            self.question = Some(Question { hold: question.hold, ..question.standing() });
             self.stand_at_question();
         }
     }
@@ -232,13 +261,13 @@ impl TranscriptView {
             return false;
         }
         let Some(row) = self.question_row() else { return false };
+        let Some(question) = &mut self.question else { return false };
+        *question = question.standing();
+        let first = if question.gone { row + 1 } else { row };
         self.list.set_follow_mode(FollowMode::Normal);
-        self.list.scroll_to(ListOffset { item_ix: row, offset_in_item: px(0.0) });
+        self.list.scroll_to(ListOffset { item_ix: first, offset_in_item: px(0.0) });
         self.room = self.view.height;
         self.remeasure_room();
-        if let Some(question) = &mut self.question {
-            *question = Question::new(std::mem::take(&mut question.id), true);
-        }
         true
     }
 
@@ -251,6 +280,22 @@ impl TranscriptView {
     /// The question is on its way, or stands at the top with room under it.
     pub(super) fn is_question_held(&self) -> bool {
         self.question.as_ref().is_some_and(|question| question.hold == Hold::Held)
+    }
+
+    /// Before the list draws its rows: whether the question went out above the
+    /// view and the reader has not scrolled since. It is not painted then: a
+    /// card folding can bring the page past its line for the one frame before
+    /// it is put back. Asked here, because the list answers nothing while it
+    /// makes its rows.
+    pub(super) fn note_away(&mut self) {
+        let at_end = self.is_at_end() && !self.list.is_scrollbar_dragging();
+        if let Some(question) = &mut self.question {
+            question.away = at_end && question.gone && !question.touched && question.hold != Hold::Left;
+        }
+    }
+
+    pub(super) fn is_question_away(&self, id: &str) -> bool {
+        self.question.as_ref().is_some_and(|question| question.away && question.id == id)
     }
 
     /// It has been sent and has not reached the top yet.
@@ -278,9 +323,10 @@ impl TranscriptView {
     pub(super) fn chat_end(&self, air: f32) -> Option<f32> {
         let last = self.entries.len().checked_sub(1)?;
         let end = f32::from(self.list.bounds_for_item(last)?.bottom()) + air;
+        let lead = self.question.as_ref().map_or(0.0, Question::lead);
         let kept = self
             .question_top()
-            .map(|top| top + f32::from(self.list.viewport_bounds().size.height));
+            .map(|top| top + lead + f32::from(self.list.viewport_bounds().size.height));
         Some(kept.map_or(end, |kept| kept.max(end)))
     }
 
@@ -353,6 +399,14 @@ impl TranscriptView {
         if end.is_finite() {
             question.whole = end - air - place;
         }
+        // All of it above the edge, to the pixel the card leaves it by.
+        let out = top - place >= question.tall - f32::from(theme::stroke::HAIRLINE);
+        if !question.gone && question.hold != Hold::Held && question.tall > 0.0 && out {
+            question.gone = true;
+            question.past -= question.tall;
+        }
+        // From here on, the line the page is held at.
+        let place = place + question.lead();
         // How much of the view the question and its reply leave empty; negative
         // when they are taller than it.
         let spare = tall - (end - place);
@@ -409,9 +463,7 @@ impl TranscriptView {
                 }
                 if question.way.is_resting() {
                     question.last = None;
-                    if !std::mem::replace(&mut question.arrived, true) {
-                        self.head.reset(State::Shown);
-                    }
+                    question.arrived = true;
                     if spare <= 0.0 && by.abs() <= 1.0 {
                         // From here the end of the reply is what stays in view.
                         question.hold = Hold::Full;
@@ -424,19 +476,26 @@ impl TranscriptView {
             }
             Hold::Full | Hold::Left => {
                 let past = -below;
-                // A card folding brings the question back down: it is caught as
-                // it reaches its place.
+                // A card folding brings the page back down: it is caught as it
+                // reaches the question's place, or the line under one that is
+                // gone. Past that line it is put back at once, not carried.
                 let coming = question.past - past;
                 if self.list.is_following_tail() {
                     if spare > 0.0 || coming > 0.5 && past <= coming * 1.5 {
                         question.hold = Hold::Held;
                         question.placed = true;
                         question.arrived = true;
-                        question.way = Spring::at(below);
+                        question.way = Spring::at(if question.gone { below.min(0.0) } else { below });
                         question.last = Some(now);
-                        let here = self.list.logical_scroll_top();
+                        // One that is gone is out again with the very next frame:
+                        // moved only then, it was seen for two.
+                        let to = if question.gone && below > 0.0 {
+                            ListOffset { item_ix: row + 1, offset_in_item: px(0.0) }
+                        } else {
+                            self.list.logical_scroll_top()
+                        };
                         self.list.set_follow_mode(FollowMode::Normal);
-                        self.list.scroll_to(here);
+                        self.list.scroll_to(to);
                         again = true;
                     } else {
                         question.hold = Hold::Full;

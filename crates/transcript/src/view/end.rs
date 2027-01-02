@@ -27,12 +27,14 @@ impl ChatPlace {
         Self { list: list.clone(), end: Rc::default() }
     }
 
-    fn furthest(&self) -> Pixels {
+    pub(super) fn furthest(&self) -> Pixels {
         let list = self.list.max_offset_for_scrollbar().y;
         self.end.get().map_or(list, |end| end.min(list))
     }
 
-    fn at(&self) -> Pixels {
+    /// Where the list counts its place. While it follows its end that is past
+    /// the furthest it can be scrolled.
+    pub(super) fn at(&self) -> Pixels {
         -self.list.scroll_px_offset_for_scrollbar().y
     }
 }

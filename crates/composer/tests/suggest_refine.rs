@@ -162,6 +162,54 @@ fn a_chosen_providers_model_rewrites_instead_of_the_one_on_this_pc(cx: &mut Test
     assert!(calls.iter().all(|c| c.command != "prompt_refine_run"));
 }
 
+/// An engine whose model is still at work.
+struct AtWork(Arc<FakeHost>);
+
+impl Host for AtWork {
+    fn call<'a, 'b, 'c>(
+        &'a self,
+        command: &'b str,
+        args: serde_json::Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<serde_json::Value, String>> + Send + 'c>>
+    where
+        'a: 'c,
+        'b: 'c,
+    {
+        Box::pin(async move {
+            let answer = self.0.call(command, args).await;
+            if command == "prompt_refine_run" {
+                std::future::pending::<()>().await;
+            }
+            answer
+        })
+    }
+
+    fn events(&self, name: &str) -> async_channel::Receiver<serde_json::Value> {
+        self.0.events(name)
+    }
+}
+
+/// What comes back could not be used any more, so the light on the box may not
+/// go on for it.
+#[gpui_kit::test]
+fn typing_or_another_chat_ends_a_refine_that_is_running(cx: &mut TestAppContext) {
+    let host = engine();
+    let (composer, _, cx) = open(cx, host.clone());
+    cx.update(|_, cx| composer.update(cx, |c, cx| c.accept_queued(Arc::new(AtWork(host.clone())), cx)));
+    cx.simulate_input("fix serch box");
+    let count = |command: &str| host.calls().iter().filter(|call| call.command == command).count();
+    press(cx, "refine");
+    assert_eq!((count("prompt_refine_run"), count("prompt_refine_cancel")), (1, 0));
+    cx.simulate_input(" please");
+    cx.run_until_parked();
+    assert_eq!(count("prompt_refine_cancel"), 1);
+    press(cx, "refine");
+    assert_eq!(count("prompt_refine_run"), 2, "the button offers it again");
+    cx.update(|_, cx| composer.update(cx, |c, cx| c.set_chat(Some("two".into()), None, None, cx)));
+    cx.run_until_parked();
+    assert_eq!(count("prompt_refine_cancel"), 2);
+}
+
 #[gpui_kit::test]
 fn with_refine_off_there_is_no_button(cx: &mut TestAppContext) {
     let host = engine();

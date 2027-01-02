@@ -146,6 +146,37 @@ fn film(composer: &mut Composer, window: &mut Window, cx: &mut Context<Composer>
     .detach();
 }
 
+const ROUGH: &str = "look at the settings page the save button dont work when i change theme and close the window its \
+    gone again, check why and fix it but dont touch the other pages and keep same colors";
+const REFINED: &str = "Look at the settings page. When I change the theme and close the window, the change is gone again: \
+    the Save button does not work. Find out why and fix it. Do not touch the other pages, and keep the same colors.";
+
+/// A made-up engine whose model takes its time.
+struct Slow(aurora_host::FakeHost, gpui_kit::BackgroundExecutor);
+
+impl aurora_host::Host for Slow {
+    fn call<'a, 'b, 'c>(
+        &'a self,
+        command: &'b str,
+        args: serde_json::Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<serde_json::Value, String>> + Send + 'c>>
+    where
+        'a: 'c,
+        'b: 'c,
+    {
+        Box::pin(async move {
+            if command == "prompt_refine_run" {
+                self.1.timer(std::time::Duration::from_secs(5)).await; // theme-exempt: the made-up model's pace
+            }
+            self.0.call(command, args).await
+        })
+    }
+
+    fn events(&self, name: &str) -> async_channel::Receiver<serde_json::Value> {
+        self.0.events(name)
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let light = args.iter().any(|a| a == "--light");
@@ -170,6 +201,12 @@ fn main() {
             look.mode = theme::Settings::default().mode;
             theme::apply(cx, &look);
             theme::set_appearance(cx, appearance);
+        }
+        if state == "refine" {
+            // Its motion is what is looked at, also where Windows has it off.
+            let mut look = theme::get(cx).settings.clone();
+            look.reduce_motion = theme::ReduceMotion::Off;
+            theme::apply(cx, &look);
         }
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
@@ -201,7 +238,7 @@ fn main() {
         gpui_kit::open_window(options, cx, move |window, cx| {
             let composer = cx.new(|cx| {
                 let mut composer = Composer::new(window, cx);
-                let running = matches!(state.as_str(), "running" | "queued" | "queue-card");
+                let running = matches!(state.as_str(), "running" | "queued");
                 composer.set_state(true, running, cx);
                 match state.as_str() {
                     "typing" | "queued" => composer.set_text("Explain how the engine starts", window, cx),
@@ -257,6 +294,18 @@ fn main() {
                             _ => composer.set_text("Fix the search box", window, cx),
                         }
                     }
+                    // Press Refine: the made-up model takes 5 s.
+                    "refine" => {
+                        let made_up = aurora_host::FakeHost::new();
+                        let prefs = serde_json::json!({ "state": { "enabled": true, "llamaDir": "x", "modelPath": "y" } });
+                        made_up.answer("client_prefs_get", serde_json::json!({ "values": { "aurora-agent-window-refine": prefs.to_string() } }));
+                        made_up.answer("native_queued", serde_json::json!(null));
+                        made_up.answer("prompt_refine_run", serde_json::json!(REFINED));
+                        let host = std::sync::Arc::new(Slow(made_up, cx.background_executor().clone()));
+                        composer.accept_queued(host, cx);
+                        composer.set_chat(Some("chat-1".into()), None, None, cx);
+                        composer.set_text(ROUGH, window, cx);
+                    }
                     "film" => film(&mut composer, window, cx),
                     "ghost" => ghost(&mut composer, window, cx),
                     "terminal" => {
@@ -270,15 +319,6 @@ fn main() {
                         let picture = include_bytes!("../../../assets/aurora.png");
                         composer.stage_picture(picture.to_vec(), cx);
                         composer.annotate(0, window, cx);
-                    }
-                    "queue-card" => {
-                        let host = std::sync::Arc::new(aurora_host::FakeHost::new());
-                        host.answer(
-                            "native_queued",
-                            serde_json::json!({ "text": "Also check the light theme\nand the narrow window", "pictures": ["x"] }),
-                        );
-                        composer.accept_queued(host, cx);
-                        composer.set_chat(Some("chat-1".into()), None, None, cx);
                     }
                     "pictures" => {
                         composer.accept_pictures(cx);

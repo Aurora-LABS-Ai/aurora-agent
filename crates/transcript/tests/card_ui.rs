@@ -257,6 +257,66 @@ fn a_clicked_title_stays_put_in_a_running_card(cx: &mut TestAppContext) {
     opens_in_place(&mut rig, "s3", "step-s2");
 }
 
+/// Alvan's picture, 2027-01-02: an opened "Write" showed the raw request for a
+/// minute and never the file that was being written.
+#[gpui_kit::test]
+fn an_opened_write_grows_with_the_file_and_stays_when_it_is_whole(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    running(&mut rig, 1);
+    let write = |args: &str, args_complete: bool| {
+        upsert(Item::Tool {
+            id: "w".into(),
+            name: "Write".into(),
+            summary: String::new(),
+            status: ToolStatus::Running,
+            call: Arc::new(ToolCall {
+                tool: "file_write".into(),
+                args: args.into(),
+                args_complete,
+                ..ToolCall::default()
+            }),
+        })
+    };
+    let mut args = String::from(r#"{"path":"src/new.rs""#);
+    rig.send(vec![write(&args, false)]);
+    rig.settle();
+    rig.click(&format!("card-head-{CARD}"));
+    rig.settle();
+    rig.click("step-w");
+    rig.settle();
+    let waiting = rig.at("result-text-w").size.height;
+    let mut heights = vec![waiting];
+    for piece in [r#","content":"one\n"#, r"two\nthree\nfour\n", r"five\nsix\nseven\n"] {
+        args.push_str(piece);
+        rig.send(vec![ChatEvent::ArgsDelta { chat_id: CHAT.into(), item_id: "w".into(), text: piece.into() }]);
+        rig.settle();
+        heights.push(rig.at("result-text-w").size.height);
+    }
+    assert!(heights.windows(2).all(|pair| pair[1] > pair[0]), "{heights:?}");
+    // One line each: three came with the second piece and three with the third.
+    let three = heights[3] - heights[2];
+    assert_eq!(three, heights[2] - heights[1], "{heights:?}");
+    // Past 600 lines nothing leaves, and the lines far from the view, which are
+    // no longer made, keep their room to the pixel.
+    for _ in 0..21 {
+        let piece = r"x\ny\nz\n".repeat(10);
+        args.push_str(&piece);
+        rig.send(vec![ChatEvent::ArgsDelta { chat_id: CHAT.into(), item_id: "w".into(), text: piece }]);
+        rig.frames(2);
+    }
+    rig.settle();
+    let tall = f32::from(rig.at("result-text-w").size.height);
+    let expected = f32::from(heights[3] + three * 210.);
+    assert!((tall - expected).abs() < 0.5, "{tall} instead of {expected}");
+    args.push_str("\"}");
+    rig.send(vec![write(&args, true)]);
+    for _ in 0..3 {
+        rig.frame();
+        let now = f32::from(rig.at("result-text-w").size.height);
+        assert!((now - tall).abs() < 0.5, "it moved when the last letter came: {tall} to {now}");
+    }
+}
+
 /// Alvan's recording, 2026-12-28: the last step of a chat at its end opened under
 /// the edge, where nothing of it could be seen, and closing it left the room it
 /// had taken empty over the message box.
@@ -595,6 +655,47 @@ fn the_wheel_goes_from_a_result_to_the_card_to_the_chat_and_back(cx: &mut TestAp
     let _ = text_2;
 }
 
+/// The arrow to the newest is for something out of view. With the page at its
+/// end, a turn of the wheel over an open card moved the card's own rows, the
+/// page not at all, and brought the arrow (Alvan's recording, 2026-12-31).
+#[gpui_kit::test]
+fn the_wheel_inside_a_card_at_the_end_of_the_chat_brings_no_arrow(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    // His screen: sizes are fractions of a pixel there.
+    rig.cx.simulate_scale_factor_change(1.5);
+    let mut items = history();
+    items.push(user("u", "Go", true));
+    items.extend((0..30).map(|n| tool(&format!("s{n}"), "file_read", 60)));
+    items.push(words("end", "Done."));
+    rig.show(items);
+    rig.click("card-head-tools-s0");
+    rig.settle();
+    // To the end of the chat, with the arrow if the open card left it behind.
+    if rig.find("latest-jump").is_some() {
+        rig.click("latest-jump");
+        rig.settle();
+        rig.settle();
+    }
+    let end = rig.at("prose-end").bottom();
+    assert!(end <= rig.at("chat-list").bottom(), "the end of the chat is not in view");
+    assert!(rig.find("latest-jump").is_none(), "the arrow is there at the end, before any turn");
+
+    // On the page itself first: there is nothing further, and nothing moves.
+    let page = rig.at("prose-end").center();
+    rig.wheel(page, 120.0);
+    assert_eq!(rig.at("prose-end").bottom(), end, "the page moved past its end");
+    assert!(rig.find("latest-jump").is_none(), "the arrow came with a turn at the end of the page");
+
+    let inside = rig.at("card-body-tools-s0").origin + point(px(6.), px(120.));
+    for (turn, by) in [("on", 300.0), ("back", -120.0), ("on again", 60.0), ("back again", -120.0)] {
+        let row = rig.y("step-s20");
+        rig.wheel(inside, by);
+        assert_ne!(rig.y("step-s20"), row, "{turn}: the card's rows did not move");
+        assert_eq!(rig.at("prose-end").bottom(), end, "{turn}: the page moved");
+        assert!(rig.find("latest-jump").is_none(), "{turn}: the arrow came, with the page at its end");
+    }
+}
+
 #[gpui_kit::test]
 fn new_steps_move_nothing_while_the_reader_is_scrolled_up(cx: &mut TestAppContext) {
     let mut rig = rig(cx);
@@ -730,7 +831,12 @@ fn positions_rest_on_device_pixels_and_clicks_hold_at_each_scale(cx: &mut TestAp
     rig.settle();
     back_to_the_first(&mut rig);
     for scale in [1.0_f32, 1.25, 1.5] {
-        rig.cx.simulate_scale_factor_change(scale);
+        // The window opens at 1: telling it so again is no change of scale, and
+        // on gpui-fast it is a fault of its own
+        // (`being_told_its_scale_again_moves_nothing`).
+        if scale != 1.0 {
+            rig.cx.simulate_scale_factor_change(scale);
+        }
         rig.settle();
         for step in ["step-s8", "step-s12"] {
             let device = rig.y(step) * scale;
@@ -1535,4 +1641,27 @@ fn the_turn_ending_folds_the_card_without_a_jump_first(cx: &mut TestAppContext) 
         );
         last = now;
     }
+}
+
+/// Known and open (2027-01-01, gpui-fast 0.1.24): told the scale it already has,
+/// the window draws the whole chat one pixel lower (the card's head at 20, not
+/// 19) and keeps it there until the next click, which puts it back. The same
+/// event on the official GPUI 0.3.0 moves nothing; resizing the window moves
+/// nothing on either. It happens with the engine's kept views and kept scroll
+/// layers switched off too (`GPUI_VIEW_RETENTION=0`, `GPUI_SCROLL_LAYERS=0`).
+/// Run it with `--ignored` after taking a newer gpui-fast.
+#[gpui_kit::test]
+#[ignore = "gpui-fast 0.1.24: a repeated scale event draws the chat a pixel lower"]
+fn being_told_its_scale_again_moves_nothing(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let rig = &mut rig;
+    running(rig, 30);
+    rig.click(&format!("card-head-{CARD}"));
+    rig.settle();
+    back_to_the_first(rig);
+    let head = format!("card-head-{CARD}");
+    let rest = rig.y(&head);
+    rig.cx.simulate_scale_factor_change(1.0);
+    rig.settle();
+    assert_eq!(rig.y(&head), rest, "the page moved when told its scale again");
 }

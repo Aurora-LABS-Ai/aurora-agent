@@ -1,4 +1,4 @@
-//! This project's index: how much it holds with its Build button, and its two
+//! This project's index: how much it holds with its Index button, and its two
 //! switches.
 
 use super::*;
@@ -38,7 +38,7 @@ impl CodeIndex {
         );
         let auto_build = switch(
             "index-auto",
-            "Build automatically when needed",
+            "Index automatically when needed",
             auto,
             "autoBuild",
             !enabled,
@@ -52,9 +52,9 @@ impl CodeIndex {
                 cx,
             )
             .row(
-                setting("Build automatically when needed")
-                    .words("automatic indexing")
-                    .hint("Off, it is built only when you press the button above.")
+                setting("Index automatically when needed")
+                    .words("automatic indexing build")
+                    .hint("Off, it is indexed only when you press the button above.")
                     .control(auto_build),
                 cx,
             )
@@ -77,9 +77,9 @@ impl CodeIndex {
             let label = if self.busy {
                 "Saving…"
             } else if index.built {
-                "Rebuild"
+                "Index again"
             } else {
-                "Build"
+                "Index"
             };
             let kind = if index.built { ui::ButtonKind::Secondary } else { ui::ButtonKind::Primary };
             ui::button("index-build", label, kind, cx)
@@ -91,7 +91,7 @@ impl CodeIndex {
         let holds = if index.built {
             format!("{} files · {}", count(index.files), size(index.cache_bytes))
         } else {
-            "Not built yet.".to_string()
+            "Not indexed yet.".to_string()
         };
         let mut row = setting("This project")
             .words("status files size build rebuild index")

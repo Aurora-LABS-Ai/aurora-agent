@@ -42,12 +42,22 @@ fn rig(cx: &mut TestAppContext) -> Rig<'_> {
 }
 
 impl Rig<'_> {
+    fn frame(&mut self) {
+        std::thread::sleep(Duration::from_millis(16)); // theme-exempt: a test frame
+        self.cx.update(|window, cx| window.render_frame(cx));
+        self.cx.run_until_parked();
+    }
+
     fn frames(&mut self) {
         for _ in 0..25 {
-            std::thread::sleep(Duration::from_millis(16)); // theme-exempt: a test frame
-            self.cx.update(|window, cx| window.render_frame(cx));
-            self.cx.run_until_parked();
+            self.frame();
         }
+    }
+
+    /// The pinned copy is there or on its way in, as the view has decided.
+    fn showing(&mut self) -> bool {
+        let view = self.view.clone();
+        self.cx.update(|_, cx| view.read(cx).pin_showing())
     }
 
     fn apply(&mut self, event: ChatEvent) {
@@ -161,6 +171,58 @@ fn a_running_card_takes_the_question_away(cx: &mut TestAppContext) {
             !rig.pinned(),
             "the card fills a view of {height} and a question of {lines} lines is still there"
         );
+    }
+}
+
+/// Alvan's recording, 2027-01-02 (4.5 s, 9.4 s, 18.1 s): "Queued" came over the
+/// message box and went, the agent's question opened there, and each time the
+/// pinned question dropped in and slid out again. Nobody had scrolled.
+#[gpui_kit::test]
+fn a_view_that_changes_its_height_never_brings_the_question(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let view = rig.view.clone();
+    let chat = || "test".to_string();
+    let event = |item| ChatEvent::ItemUpsert { chat_id: chat(), item };
+    for running in [true, false] {
+        rig.cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                let items = vec![question()];
+                view.show(Transcript { chat_id: "test".into(), title: "Test".into(), items }, cx)
+            })
+        });
+        rig.apply(ChatEvent::TurnStarted { chat_id: chat(), turn_id: "t".into(), started_at: 1 });
+        for n in 0..40 {
+            let event = event(step(n));
+            rig.cx.update(|_, cx| view.update(cx, |view, cx| view.apply(&event, cx)));
+        }
+        rig.frames();
+        if !running {
+            rig.apply(event(long_reply("r", 40)));
+            rig.apply(ChatEvent::TurnFinished { chat_id: chat(), turn_id: "t".into() });
+        }
+        rig.frames();
+        assert!(!rig.showing(), "running {running}: it is there before anything happened");
+        for height in [560., 600., 330., 600., 599., 900., 600.] {
+            rig.cx.simulate_resize(size(px(820.), px(height)));
+            for frame in 0..40 {
+                // Something else happens in the chat meanwhile, as in a real turn.
+                if running && frame % 7 == 3 {
+                    let event = event(step(40 + frame));
+                    rig.cx.update(|_, cx| view.update(cx, |view, cx| view.apply(&event, cx)));
+                }
+                rig.frame();
+                let what = format!("running {running}, {height} high, frame {frame}");
+                assert!(!rig.showing(), "{what}: nobody scrolled");
+                // Nor the question itself, when the view has just grown.
+                let own = rig.cx.debug_bounds("user-u").map(|own| f32::from(own.bottom()));
+                assert!(own.is_none_or(|bottom| bottom <= 1.0), "{what}: the page showed it, down to {own:?}");
+            }
+        }
+        // A running card takes the wheel for its own steps.
+        if !running {
+            rig.wheel(-80.0);
+            assert!(rig.showing(), "the reader scrolling up still brings it");
+        }
     }
 }
 

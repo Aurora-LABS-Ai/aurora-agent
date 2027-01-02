@@ -280,6 +280,43 @@ fn the_side_panel_stays_inside_the_window(cx: &mut TestAppContext) {
     }
 }
 
+/// The line people see beside the chat list and the side panel is the chat
+/// card's border: taking hold of it sizes them, and nothing jumps.
+#[gpui_kit::test]
+fn the_line_beside_a_panel_can_be_dragged(cx: &mut TestAppContext) {
+    let (_shell, cx) = {
+        let (shell, cx) = open(cx);
+        cx.update(|window, cx| shell.update(cx, |shell, cx| shell.toggle_panel(window, cx)));
+        cx.simulate_resize(size(px(1920.), px(1080.)));
+        cx.run_until_parked();
+        (shell, cx)
+    };
+    let near = px(4.);
+    let half = aurora_theme::stroke::HAIRLINE / 2.;
+    let card = |cx: &mut VisualTestContext| cx.debug_bounds("conversation-card").expect("the chat");
+    let drag = |cx: &mut VisualTestContext, from: gpui_kit::Point<gpui_kit::Pixels>, by: f32| {
+        let (button, none) = (gpui_kit::MouseButton::Left, gpui_kit::Modifiers::default());
+        cx.simulate_mouse_move(from, None, none);
+        cx.simulate_mouse_down(from, button, none);
+        for part in [by.signum() * 3., by / 2., by] {
+            cx.simulate_mouse_move(from + gpui_kit::point(px(part), px(0.)), button, none);
+        }
+        cx.simulate_mouse_up(from + gpui_kit::point(px(by), px(0.)), button, none);
+        cx.run_until_parked();
+    };
+
+    let before = card(cx);
+    let panel = cx.debug_bounds("dock-head").expect("the panel's head").left();
+    drag(cx, gpui_kit::point(before.right() - half, before.center().y), -100.);
+    let moved = panel - cx.debug_bounds("dock-head").expect("the panel's head").left();
+    assert!((moved - px(100.)).abs() <= near, "the panel went {moved:?} for 100");
+
+    let before = card(cx);
+    drag(cx, gpui_kit::point(before.left() + half, before.center().y), -40.);
+    let moved = before.left() - card(cx).left();
+    assert!((moved - px(40.)).abs() <= near, "the chat list went {moved:?} for 40");
+}
+
 #[gpui_kit::test]
 fn at_the_narrowest_width_with_the_side_panel_the_chat_list_stays(cx: &mut TestAppContext) {
     let (shell, cx) = open(cx);

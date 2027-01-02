@@ -97,6 +97,9 @@ automatically. If Chromium is missing, the build downloads it.
 .\build-installer
 ```
 
+Or double-click `build-installer.cmd`: its window stays open at the end, so the
+result can be read.
+
 The installer is written to `dist\`. The first build compiles everything (about 11
 minutes on a 12th generation Core i5) and needs 12 GB of free space. Later builds
 only compile what changed.

@@ -71,6 +71,8 @@ fn main() {
         let opened = gpui_kit::open_window(options, cx, move |window, cx| {
             let view = cx.new(|cx| TranscriptView::new(window, cx));
             view.update(cx, |view, cx| {
+                // There is no message box here: the menu's rows are only shown.
+                view.offer_selected(|selected, _, _| println!("{selected:?}"), cx);
                 view.show(
                     Transcript { chat_id: "layout".into(), title: "Layout".into(), items: work() },
                     cx,

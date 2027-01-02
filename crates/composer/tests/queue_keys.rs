@@ -5,10 +5,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
-use aurora_composer::{Composer, ComposerEvent};
+use aurora_composer::{Composer, ComposerEvent, Waiting};
 use aurora_host::{FakeHost, Host};
 use gpui_kit::{
-    div, px, size, AppContext as _, Context, Entity, IntoElement, Modifiers, ParentElement as _,
+    div, px, size, AppContext as _, Context, Entity, IntoElement, ParentElement as _,
     Render, Styled as _, TestAppContext, VisualTestContext, Window,
 };
 use serde_json::{json, Value};
@@ -21,12 +21,12 @@ impl Render for Stage {
     }
 }
 
-type Waiting = Arc<Mutex<Option<String>>>;
+type Held = Arc<Mutex<Option<String>>>;
 
 struct Made<'a> {
     composer: Entity<Composer>,
     host: Arc<FakeHost>,
-    waiting: Waiting,
+    waiting: Held,
     sent: Rc<RefCell<Vec<String>>>,
     cx: &'a mut VisualTestContext,
 }
@@ -39,7 +39,7 @@ fn open(cx: &mut TestAppContext) -> Made<'_> {
     cx.update(gpui_kit::init);
     cx.update(|cx| aurora_theme::init(cx, aurora_theme::Appearance::Dark));
     let host = Arc::new(FakeHost::new());
-    let waiting = Waiting::default();
+    let waiting = Held::default();
     let queue = waiting.clone();
     host.answer_with("native_enqueue", move |args| {
         let mut queue = queue.lock().unwrap();
@@ -88,15 +88,19 @@ impl Made<'_> {
         self.cx.run_until_parked();
     }
 
-    fn click(&mut self, name: &'static str) {
-        let at = self.cx.debug_bounds(name).unwrap_or_else(|| panic!("{name} is not on screen")).center();
-        self.cx.simulate_mouse_move(at, None, Modifiers::default());
-        self.cx.simulate_click(at, Modifiers::default());
+    /// What the person did with the line in the chat.
+    fn line(&mut self, what: impl FnOnce(&mut Composer, &mut Context<Composer>)) {
+        let composer = self.composer.clone();
+        self.cx.update(|_, cx| composer.update(cx, what));
         self.cx.run_until_parked();
     }
 
+    fn shown(&mut self) -> Option<Waiting> {
+        self.composer.read_with(self.cx, |c, _| c.waiting().expect("a chat").1)
+    }
+
     fn card(&mut self) -> bool {
-        self.cx.debug_bounds("queued-card").is_some()
+        self.shown().is_some()
     }
 
     fn reply_ends(&mut self) {
@@ -104,18 +108,6 @@ impl Made<'_> {
         self.cx.update(|_, cx| composer.update(cx, |c, cx| c.set_state(true, false, cx)));
         self.cx.run_until_parked();
     }
-}
-
-#[gpui_kit::test]
-fn a_cancelled_card_fades_before_it_goes(cx: &mut TestAppContext) {
-    let mut made = open(cx);
-    made.say("one");
-    made.click("queued-cancel");
-    assert!(!made.card());
-    assert!(made.cx.debug_bounds("queued-card-leaving").is_some());
-    made.cx.executor().advance_clock(std::time::Duration::from_millis(200));
-    made.cx.run_until_parked();
-    assert!(made.cx.debug_bounds("queued-card-leaving").is_none());
 }
 
 #[gpui_kit::test]
@@ -133,26 +125,42 @@ fn a_queued_message_shows_what_its_pills_attach(cx: &mut TestAppContext) {
     made.cx.run_until_parked();
     made.cx.simulate_keystrokes("enter");
     made.cx.run_until_parked();
-    assert!(made.cx.debug_bounds("queued-pill-0").is_none());
     made.say("please");
-    assert!(made.card());
-    assert!(made.cx.debug_bounds("queued-pill-0").is_some(), "the pill's name is on the card");
+    let chips = made.shown().expect("it waits").attached.chips;
+    assert_eq!(chips.len(), 1, "the chat draws its pill: {chips:?}");
 }
 
 #[gpui_kit::test]
-fn a_second_message_joins_and_the_pencil_brings_both_back(cx: &mut TestAppContext) {
+fn a_message_being_changed_is_out_of_the_models_reach(cx: &mut TestAppContext) {
     let mut m = open(cx);
     m.say("one");
     m.say("two");
     assert!(m.sent.borrow().is_empty(), "nothing is sent while the reply runs");
-    assert!(m.card());
     assert_eq!(m.waiting.lock().unwrap().as_deref(), Some("one\ntwo"));
-    m.click("queued-edit");
-    assert!(!m.card());
+    m.line(Composer::hold_waiting);
+    assert_eq!(*m.waiting.lock().unwrap(), None, "the engine has nothing to give the model");
+    assert!(m.shown().is_some_and(|waiting| waiting.held));
+    // One more goes with it, and the reply goes on reading other things.
+    m.say("three");
+    m.host.emit("agent_event", json!({ "turn_id": "t", "event": { "type": "queued_message_injected" } }));
+    m.cx.run_until_parked();
+    assert_eq!(m.shown().map(|waiting| waiting.text).as_deref(), Some("one\ntwo\nthree"));
     assert_eq!(*m.waiting.lock().unwrap(), None);
+    m.line(|composer, cx| composer.send_waiting(Some("changed".into()), cx));
+    assert_eq!(m.waiting.lock().unwrap().as_deref(), Some("changed"));
+    assert!(m.shown().is_some_and(|waiting| !waiting.held));
+}
+
+#[gpui_kit::test]
+fn a_reply_that_ends_while_it_is_changed_waits_for_it(cx: &mut TestAppContext) {
+    let mut m = open(cx);
+    m.say("later");
+    m.line(Composer::hold_waiting);
     m.reply_ends();
-    m.cx.simulate_keystrokes("enter");
-    assert_eq!(*m.sent.borrow(), ["one\ntwo"]);
+    assert!(m.sent.borrow().is_empty() && m.card(), "it is still being changed");
+    m.line(|composer, cx| composer.send_waiting(None, cx));
+    assert_eq!(*m.sent.borrow(), ["later"], "let go as it was, it is the next message");
+    assert!(!m.card());
 }
 
 #[gpui_kit::test]
@@ -181,7 +189,7 @@ fn the_card_goes_when_the_reply_reads_it(cx: &mut TestAppContext) {
 fn cancel_drops_it_and_a_failure_gives_the_words_back(cx: &mut TestAppContext) {
     let mut m = open(cx);
     m.say("no");
-    m.click("queued-cancel");
+    m.line(Composer::drop_waiting);
     assert!(!m.card());
     m.reply_ends();
     assert!(m.sent.borrow().is_empty());

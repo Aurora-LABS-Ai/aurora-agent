@@ -101,6 +101,11 @@ impl Rig<'_> {
         (f32::from(at.top()), f32::from(at.bottom()))
     }
 
+    fn pinned(&mut self) -> bool {
+        let view = self.view.clone();
+        self.cx.update(|_, cx| view.read(cx).pin_showing())
+    }
+
     /// Positive reads toward the newest.
     fn wheel(&mut self, by: f32) {
         let at = point(px(400.), px(300.));
@@ -420,31 +425,39 @@ fn the_wheel_stops_where_the_chat_ends(cx: &mut TestAppContext) {
     assert!((rig.y("user-c").expect("the question") - there).abs() <= 1.0);
 }
 
-/// The card folds as the turn ends: what is left is short, so the question
-/// comes back to the top and stands there.
+/// The card folds as the turn ends: what is left is short, and the question
+/// that went out above it stays out until the reader scrolls up (Alvan,
+/// 2027-01-02: it "shouldn't pop up again unless I scroll up").
 #[gpui_kit::test]
-fn a_folding_card_brings_the_question_back_to_its_place(cx: &mut TestAppContext) {
+fn a_folding_card_leaves_the_question_away_until_the_reader_scrolls_up(cx: &mut TestAppContext) {
     let mut rig = rig(cx);
     rig.show(earlier());
     rig.ask("Do it");
     rig.frames(70);
-    let there = rig.y("user-sending").expect("the question");
     let mut events = vec![started(), upsert(user("c", "Do it", false))];
     events.extend((0..40).map(|n| upsert(step(n))));
     rig.send(events);
     rig.frames(200);
     rig.send(vec![upsert(reply("rc", 2)), upsert(user("c", "Do it", true)), finished()]);
+    let top = rig.view().0;
     let mut seen = Vec::new();
     for _ in 0..70 {
         rig.frame();
-        seen.extend(rig.y("user-c"));
+        // A slow frame of the fold can bring the page a little past the line: its
+        // room shows then, never the question.
+        if rig.end_of("away-c").is_none() {
+            seen.extend(rig.end_of("user-c").map(|end| end - top).filter(|shows| *shows > 1.0));
+        }
+        assert!(!rig.pinned(), "its copy came over the reply");
     }
-    let last = *seen.last().expect("the question is back");
-    assert!((last - there).abs() < 1.0, "it stands at {last}, not {there}");
-    // A slow frame can bring it a little past its place; from there it only goes
-    // back. It was pushed down again for one frame, by 40 pixels and more.
-    let thrown = seen.windows(2).any(|two| two[1] > there + 1.0 && two[1] > two[0] + 1.0);
-    assert!(!thrown, "it was thrown past its place: {seen:?}");
+    assert!(seen.is_empty(), "the question came back by itself: {seen:?}");
+    assert!(rig.end_of("user-c").is_none_or(|end| end - top <= 1.0), "its room stands there");
+    assert!(rig.y("prose-rc").is_some_and(|reply| reply > top), "the reply is in view");
+
+    rig.wheel(-60.0);
+    rig.frames(30);
+    let shown = rig.pinned() || rig.end_of("user-c").is_some_and(|end| end > top);
+    assert!(shown && rig.end_of("away-c").is_none(), "scrolling up brings it back");
 }
 
 #[gpui_kit::test]
@@ -464,4 +477,98 @@ fn coming_back_to_a_chat_finds_the_question_where_it_was(cx: &mut TestAppContext
     items.extend([user("c", "And now?", true), reply("rc", 3)]);
     rig.show(items);
     assert_eq!(rig.y("user-c"), Some(there));
+}
+
+/// Turn the wheel at the end of the chat: on, on again, and up and back. From
+/// the last turn on, the arrow to the newest is in no frame.
+#[track_caller]
+fn the_wheel_brings_no_arrow(rig: &mut Rig<'_>, what: &str) {
+    let ways = [
+        ("on", vec![120.0]),
+        ("on again", vec![120.0, 120.0]),
+        ("up and back", vec![-120.0, 240.0]),
+        // One notch of a mouse wheel each way, as in his recording.
+        ("a notch up and a notch back", vec![-60.0, 60.0]),
+    ];
+    for (name, turns) in ways {
+        let (last, before) = turns.split_last().expect("a turn");
+        for by in before {
+            rig.wheel(*by);
+            rig.frames(12);
+        }
+        rig.wheel(*last);
+        for frame in 0..30 {
+            rig.frame();
+            assert!(rig.y("latest-jump").is_none(), "{what}, the wheel {name}: the arrow is there in frame {frame}");
+        }
+    }
+}
+
+/// The arrow to the newest is for something out of view. At the end of what is
+/// written it came with a turn of the wheel (Alvan, 2026-12-31).
+#[gpui_kit::test]
+fn at_the_end_of_the_chat_the_wheel_brings_no_arrow(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    // His screen: sizes are fractions of a pixel there.
+    rig.cx.simulate_scale_factor_change(1.5);
+    rig.show(earlier());
+    the_wheel_brings_no_arrow(&mut rig, "a chat just opened");
+
+    // A long chat: most of its rows are far above and were never laid out.
+    let long: Vec<Item> = (0..80)
+        .flat_map(|n| [user(&format!("q{n}"), "A question", true), reply(&format!("r{n}"), 12)])
+        .collect();
+    rig.show(long);
+    the_wheel_brings_no_arrow(&mut rig, "a long chat just opened");
+    // Up a few views, and back with the arrow.
+    for _ in 0..6 {
+        rig.wheel(-600.0);
+        rig.frames(6);
+    }
+    let arrow = rig.cx.debug_bounds("latest-jump").expect("the arrow, away from the end").center();
+    rig.cx.simulate_click(arrow, Modifiers::default());
+    rig.frames(120);
+    assert!(rig.y("latest-jump").is_none(), "a long chat: the arrow is there after it brought the page to the end");
+    the_wheel_brings_no_arrow(&mut rig, "a long chat, back at the end");
+    // The same, and the wheel takes over half way: the hand goes on to the end.
+    for _ in 0..6 {
+        rig.wheel(-600.0);
+        rig.frames(6);
+    }
+    let arrow = rig.cx.debug_bounds("latest-jump").expect("the arrow, away from the end").center();
+    rig.cx.simulate_click(arrow, Modifiers::default());
+    rig.frames(3);
+    for _ in 0..8 {
+        rig.wheel(900.0);
+        rig.frames(3);
+    }
+    rig.frames(30);
+    assert!(rig.y("latest-jump").is_none(), "a long chat: the arrow is there at the end, after the wheel took over from it");
+    the_wheel_brings_no_arrow(&mut rig, "a long chat, after the wheel took over");
+
+    rig.show(earlier());
+    // A short answer: room is kept under the question, and none of it is chat.
+    rig.ask("And now?");
+    rig.frames(70);
+    rig.send(vec![started(), upsert(user("c", "And now?", false)), upsert(reply("rc", 2)), finished()]);
+    rig.frames(40);
+    the_wheel_brings_no_arrow(&mut rig, "a short last turn");
+    // A notch up from there: the whole answer is still in view, with nothing
+    // under it to go to.
+    rig.wheel(-60.0);
+    let (_, bottom) = rig.view();
+    for frame in 0..30 {
+        rig.frame();
+        assert!(rig.end("prose-rc") <= bottom, "the answer left the view");
+        assert!(rig.y("latest-jump").is_none(), "a short last turn, a notch up: the arrow is there in frame {frame}, with all of the chat in view");
+    }
+    rig.wheel(5000.0);
+    rig.frames(30);
+
+    // A long one: its end is the end.
+    rig.ask("More");
+    rig.frames(70);
+    rig.send(vec![started(), upsert(user("d", "More", false)), upsert(reply("rd", 60)), finished()]);
+    rig.frames(60);
+    the_wheel_brings_no_arrow(&mut rig, "a long last turn");
 }

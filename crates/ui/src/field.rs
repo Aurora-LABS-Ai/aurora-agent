@@ -40,6 +40,7 @@ pub struct Field {
     disabled: bool,
     invalid: bool,
     reveal: bool,
+    bare: bool,
 }
 
 fn new(kind: Kind) -> Field {
@@ -50,6 +51,7 @@ fn new(kind: Kind) -> Field {
         disabled: false,
         invalid: false,
         reveal: false,
+        bare: false,
     }
 }
 
@@ -95,6 +97,13 @@ impl Field {
     /// A red edge. Say what is wrong under it with [`crate::inline_error`].
     pub fn invalid(mut self, invalid: bool) -> Self {
         self.invalid = invalid;
+        self
+    }
+
+    /// The words alone, as wide as their place and in its text: what holds the
+    /// field is its box. For a [`text_area`] that stands where plain words did.
+    pub fn bare(mut self) -> Self {
+        self.bare = true;
         self
     }
 
@@ -155,6 +164,12 @@ impl RenderOnce for Field {
                 .into_any_element(),
         };
 
+        if self.bare {
+            // The Kit's editor keeps its own room beside the words, whatever its
+            // style says: taken back, they start where plain words do.
+            let room = gpui_kit::component::Size::Medium.input_px();
+            return div().w_full().child(div().mx(-room).child(inner));
+        }
         let search = matches!(self.kind, Kind::Search(_));
 
         div()

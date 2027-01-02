@@ -346,6 +346,10 @@ impl<T> Mount<T> {
     pub fn current(&self) -> Option<&T> {
         self.0.as_ref().map(|(_, body)| body)
     }
+    /// Whether the body of the tab `id` is the one held.
+    pub fn holds(&self, id: Id) -> bool {
+        self.0.as_ref().is_some_and(|(held, _)| *held == id)
+    }
     pub fn sync(&mut self, id: Option<Id>, create: impl FnOnce(Id) -> T) {
         if self.0.as_ref().map(|m| m.0) == id {
             return;

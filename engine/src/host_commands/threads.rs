@@ -1696,22 +1696,20 @@ pub async fn thread_list_summaries(
 ) -> Result<Vec<ThreadSummary>, String> {
     let registry = registry.clone();
     tokio::task::spawn_blocking(move || {
-        let started = std::time::Instant::now();
-        let entries = if surface.as_deref() == Some("chat") {
-            registry.chat_store().list_summaries_filtered(workspace_root.as_deref())
-        } else {
-            registry.list_project_summaries(workspace_root.as_deref())
-        }.map_err(|e| format!("Failed to list threads: {e}"))?;
         // A slow listing is exactly what the boot-time "Not Responding"
         // freeze looked like before this ran off the main thread — keep a
         // trace so a regression names itself in the log.
-        let elapsed_ms = started.elapsed().as_millis();
-        if elapsed_ms > 300 {
-            crate::logging::log_warn(
-                "threads.list",
-                &format!("thread_list_summaries scanned {} threads in {elapsed_ms}ms (expected <300ms; this is the boot chat-list path)", entries.len()),
-            );
-        }
+        let entries = super::listing_time::timed(
+            || {
+                if surface.as_deref() == Some("chat") {
+                    registry.chat_store().list_summaries_filtered(workspace_root.as_deref())
+                } else {
+                    registry.list_project_summaries(workspace_root.as_deref())
+                }
+            },
+            |read| read.as_ref().map_or(0, Vec::len),
+        )
+        .map_err(|e| format!("Failed to list threads: {e}"))?;
         Ok(entries.into_iter().map(build_thread_summary).collect())
     })
     .await

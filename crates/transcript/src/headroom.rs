@@ -1,23 +1,23 @@
-//! The question pinned at the top of the chat (`useQuestionHeadroom.ts`): it
-//! slides away as the view moves down and comes back only when the reader
-//! scrolls up. Pure; the view draws what this decides.
+//! The question at the top of the chat, from the reader's side (Alvan,
+//! 2027-01-02, after he had asked for it four times):
 //!
-//! The rules, as decided for today's window:
-//! - a new question is shown, a chat just opened starts with it away;
-//! - down counts for the reader and for a running reply being followed, up
-//!   only for the reader: a fold or a resize is not travel;
-//! - turn end changes nothing;
-//! - it leaves only once its own place is fully past the edge, so sliding it
-//!   away shows the reply under it and never the room it left;
-//! - partly past, having been away, it is drawn in its own place: the page
-//!   moving under the view must not pin it over the reply.
+//! - the reader scrolls up: it comes, to say what this answer is about;
+//! - the reader scrolls down, or is at the end of the chat: it leaves;
+//! - anything else does nothing: a message that waits, a question box that
+//!   opens, a turn that ends, a card that folds, words that arrive, a window of
+//!   another size.
+//!
+//! So only [`Headroom::hand`] can bring it, and it is told what the hand did,
+//! never where the page is. That was the fault: how far the page stands was
+//! read and compared, and a list that measures its rows again says "at the
+//! top" for a moment. Pure; the view draws what this decides.
 
-/// Downward travel, accumulated, before the question leaves.
+/// Down by the hand, added up, before it leaves.
 pub const HIDE_AFTER: f32 = 24.0;
-/// Upward travel before it comes back.
+/// Up by the hand before it comes.
 pub const SHOW_AFTER: f32 = 8.0;
 
-/// Where the top edge stands against the pinned question's own place.
+/// Where the top edge stands against the question's own place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
     /// The question is wholly in view, or there is none above: nothing pins.
@@ -26,12 +26,6 @@ pub enum Place {
     Partly,
     /// Its place is wholly above the edge.
     Past,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum State {
-    Shown,
-    Hidden,
 }
 
 /// What the pinned copy does.
@@ -43,79 +37,51 @@ pub enum Pin {
     Away,
 }
 
-#[derive(Debug)]
+/// A chat just opened, or a new question, starts with it away.
+#[derive(Debug, Default)]
 pub struct Headroom {
-    state: State,
+    wanted: bool,
     down: f32,
     up: f32,
-    /// It was away on the last look, so the page moving does not pin it.
-    was_away: bool,
-}
-
-impl Default for Headroom {
-    fn default() -> Self {
-        // A chat being opened is not the reader scrolling up.
-        Self {
-            state: State::Hidden,
-            down: 0.0,
-            up: 0.0,
-            was_away: true,
-        }
-    }
+    /// It was pinned on the last look.
+    pinned: bool,
 }
 
 impl Headroom {
-    /// A new question (`Shown`) or a chat just opened (`Hidden`).
-    pub fn reset(&mut self, state: State) {
-        self.state = state;
-        self.down = 0.0;
-        self.up = 0.0;
-        self.was_away = state == State::Hidden;
+    /// Another chat, or a new question on its way up.
+    pub fn reset(&mut self) {
+        *self = Self::default();
     }
 
-    /// The view moved by `delta` (positive is down). `reader`: they moved it;
-    /// `streaming`: a reply is being written and followed; `top`: how far the
-    /// chat is scrolled now.
-    pub fn travel(&mut self, delta: f32, reader: bool, streaming: bool, top: f32) {
-        if delta != 0.0 && (reader || (delta > 0.0 && streaming)) {
-            if delta > 0.0 {
-                self.down += delta;
-                self.up = 0.0;
-            } else {
-                self.up -= delta;
-                self.down = 0.0;
-            }
-        }
-        let next = if top <= 0.0 || self.up >= SHOW_AFTER {
-            State::Shown
-        } else if self.down >= HIDE_AFTER {
-            State::Hidden
+    /// The reader is at the end of the chat: it leaves.
+    pub fn at_the_end(&mut self) {
+        (self.wanted, self.down, self.up) = (false, 0.0, 0.0);
+    }
+
+    /// The reader's own hand moved the page by `delta` (positive is down).
+    pub fn hand(&mut self, delta: f32) {
+        if delta > 0.0 {
+            (self.down, self.up) = (self.down + delta, 0.0);
         } else {
-            self.state
-        };
-        if next != self.state {
-            self.state = next;
-            self.down = 0.0;
-            self.up = 0.0;
+            (self.up, self.down) = (self.up - delta, 0.0);
+        }
+        if self.up >= SHOW_AFTER {
+            self.wanted = true;
+        } else if self.down >= HIDE_AFTER {
+            self.wanted = false;
         }
     }
 
     /// Look at where the question is and say what is drawn.
     pub fn look(&mut self, place: Place) -> Pin {
-        let pin = match place {
-            Place::InView => Pin::Away,
-            Place::Past if self.state == State::Shown => Pin::Pinned,
-            Place::Past => Pin::Away,
-            // Pinned as the reader scrolls down off it; in place if it had
-            // already gone and the page brought part of it back.
-            Place::Partly if self.state == State::Hidden && self.was_away => Pin::Away,
-            Place::Partly => Pin::Pinned,
-        };
-        self.was_away = match place {
+        self.pinned = match place {
             Place::InView => false,
-            _ => self.state == State::Hidden && pin == Pin::Away,
+            // Going down off it, it stays until its own place is past: leaving
+            // sooner would show the room it left.
+            Place::Partly => self.wanted || self.pinned,
+            Place::Past => self.wanted,
         };
-        pin
+        if self.pinned { Pin::Pinned } else { Pin::Away }
     }
 }
 
@@ -123,58 +89,32 @@ impl Headroom {
 mod tests {
     use super::*;
 
-    fn shown() -> Headroom {
+    #[test]
+    fn only_the_hand_going_up_brings_it() {
         let mut head = Headroom::default();
-        head.reset(State::Shown);
-        head
-    }
-
-    #[test]
-    fn it_leaves_going_down_and_returns_only_on_the_readers_scroll_up() {
-        let mut head = shown();
-        assert_eq!(head.look(Place::Past), Pin::Pinned);
-        head.travel(10.0, true, false, 500.0);
-        assert_eq!(head.look(Place::Past), Pin::Pinned, "a nudge is not enough");
-        head.travel(20.0, true, false, 520.0);
-        assert_eq!(head.look(Place::Past), Pin::Away);
-        // The page moving up under the view (a fold) is not travel.
-        head.travel(-200.0, false, true, 300.0);
-        assert_eq!(head.look(Place::Past), Pin::Away);
-        head.travel(-10.0, true, false, 290.0);
+        for place in [Place::Past, Place::InView, Place::Past, Place::Partly, Place::Past] {
+            assert_eq!(head.look(place), Pin::Away, "the page moved by itself: {place:?}");
+        }
+        head.hand(-5.0);
+        assert_eq!(head.look(Place::Past), Pin::Away, "a nudge");
+        head.hand(-5.0);
         assert_eq!(head.look(Place::Past), Pin::Pinned);
     }
 
     #[test]
-    fn the_follow_counts_down_only_while_a_reply_is_written() {
-        let mut head = shown();
-        head.travel(60.0, false, false, 100.0);
-        assert_eq!(head.look(Place::Past), Pin::Pinned);
-        head.travel(60.0, false, true, 160.0);
-        assert_eq!(head.look(Place::Past), Pin::Away);
-        // Turn end changes nothing.
-        head.travel(0.0, false, false, 160.0);
-        assert_eq!(head.look(Place::Past), Pin::Away);
-    }
-
-    #[test]
-    fn it_is_hidden_only_past_its_own_place() {
-        let mut head = shown();
-        // Scrolling down off it: kept pinned until its place is past.
-        head.travel(30.0, true, false, 30.0);
-        assert_eq!(head.look(Place::Partly), Pin::Pinned);
-        assert_eq!(head.look(Place::Past), Pin::Away);
-        // Away, then part of its place comes back: drawn there, not pinned.
-        head.travel(-30.0, false, true, 20.0);
-        assert_eq!(head.look(Place::Partly), Pin::Away);
-    }
-
-    #[test]
-    fn an_opened_chat_starts_with_it_away_and_the_top_shows_it() {
+    fn down_by_the_hand_or_the_end_takes_it_away() {
         let mut head = Headroom::default();
+        head.hand(-40.0);
+        head.hand(10.0);
+        assert_eq!(head.look(Place::Past), Pin::Pinned);
+        head.hand(20.0);
+        assert_eq!(head.look(Place::Partly), Pin::Pinned, "its own place is not past yet");
         assert_eq!(head.look(Place::Past), Pin::Away);
-        head.travel(0.0, false, false, 0.0);
-        assert_eq!(head.look(Place::InView), Pin::Away);
-        head.travel(100.0, true, false, 100.0);
+        head.hand(-40.0);
+        head.at_the_end();
+        assert_eq!(head.look(Place::Past), Pin::Away);
+        // A little up from before the end does not count toward the next.
+        head.hand(-5.0);
         assert_eq!(head.look(Place::Past), Pin::Away);
     }
 }

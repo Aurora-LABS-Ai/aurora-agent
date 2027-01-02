@@ -51,8 +51,9 @@ pub(crate) fn thought(
         .text_role(Role::Name, cx)
         .text_color(color.text_subtle)
         .cursor_pointer()
+        // No pressed look: a quieter one took the light away for as long as the
+        // button was held, and every click blinked.
         .hover(|this| this.text_color(color.text))
-        .active(|this| this.text_color(color.text_muted))
         .child(aurora_ui::chevron(
             SharedString::from(format!("arrow:{id}")),
             opened.as_ref().is_some_and(Opened::is_open),

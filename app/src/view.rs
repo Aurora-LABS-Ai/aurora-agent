@@ -1,15 +1,18 @@
 //! The window's layout: title bar, icon rail, then the page.
 
-use aurora_panels::{chips::BackgroundRuns, resize_edge, Kind, Tab};
+use aurora_panels::{
+    chips::{BackgroundRuns, CodeIndex},
+    resize_edge, Kind, Tab,
+};
 use aurora_theme::{self as theme, Role, TextRole as _};
 use aurora_ui as ui;
 use chrono::Utc;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::{
-    div, prelude::FluentBuilder as _, AnyElement, App, AppContext as _, Context, DragMoveEvent,
-    Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    div, prelude::FluentBuilder as _, AnyElement, App, Context, Entity, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window,
 };
 
 use crate::{
@@ -138,33 +141,22 @@ impl Render for Shell {
 const CENTER_MIN: gpui_kit::Pixels = gpui_kit::px(480.0); // theme-exempt: a layout rule of today's shell
 
 /// The chat list's edge, dragged to size it.
-struct RailDrag;
-
-impl Render for RailDrag {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-    }
-}
-
 fn rail_edge(cx: &mut Context<Shell>) -> impl IntoElement {
-    let t = theme::get(cx);
-    let hover = t.color.border_strong;
-    div()
-        .id("rail-edge")
-        .h_full()
-        .flex_none()
-        .w(t.space.s1)
-        .cursor_col_resize()
-        .hover(move |style| style.bg(hover))
-        .on_drag(RailDrag,|_, _, _, cx| cx.new(|_| RailDrag))
-        .on_drag_move::<RailDrag>(cx.listener(
-            |shell, event: &DragMoveEvent<RailDrag>, _, cx| {
-                let width = event.event.position.x - theme::ICON_RAIL_WIDTH;
-                let width = width.max(theme::RAIL_MIN_WIDTH).min(theme::RAIL_MAX_WIDTH);
+    let shell = cx.weak_entity();
+    ui::drag_edge::<Shell>(
+        "rail-edge",
+        ui::CardSide::Right,
+        move |left, _, cx| {
+            let width = left - theme::ICON_RAIL_WIDTH;
+            let width = width.max(theme::RAIL_MIN_WIDTH).min(theme::RAIL_MAX_WIDTH);
+            // Only a window that is closing has no shell left to size.
+            let _ = shell.update(cx, |shell, cx| {
                 shell.rail_width = Some(f32::from(width));
                 cx.notify();
-            },
-        ))
+            });
+        },
+        cx,
+    )
 }
 
 /// A page that draws its own list and sheet.
@@ -401,9 +393,11 @@ impl Shell {
             None => self.title.clone(),
         };
         let ended = self.ended_chip(cx);
+        let code_index = self.code_index.clone().filter(|index| index.read(cx).is_shown());
         let under = footer.is_some().then(|| self.line_under_box(under_box, disclaimer, cx));
 
         div()
+            .debug_selector(|| "conversation-card".into())
             .flex()
             .flex_col()
             .flex_1()
@@ -464,6 +458,10 @@ impl Shell {
                             .children(self.checklist.clone())
                             .children(self.sub_agents.clone())
                             .children(self.ring.clone())
+                    })
+                    // It is about the project, so it is there in an empty chat too.
+                    .when_some(code_index, |header, index| {
+                        header.relative().child(CodeIndex::measure_header(&index)).child(index)
                     })
                     .children(buttons),
             )

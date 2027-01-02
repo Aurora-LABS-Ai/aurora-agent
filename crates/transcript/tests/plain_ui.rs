@@ -175,13 +175,6 @@ fn started() -> ChatEvent {
     }
 }
 
-fn finished() -> ChatEvent {
-    ChatEvent::TurnFinished {
-        chat_id: CHAT.into(),
-        turn_id: "t".into(),
-    }
-}
-
 /// The page went by where the output stands, not by the row that was clicked: a
 /// long command between the two sent the row out at the top (2026-12-29).
 #[gpui_kit::test]

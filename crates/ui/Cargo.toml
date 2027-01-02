@@ -10,7 +10,7 @@ name = "aurora_ui"
 [dependencies]
 # `syntect`: code colouring. Declared here, so everything that uses the shared
 # parts builds gpui-kit the same way.
-gpui-kit = { version = "=1.1.0", features = ["syntect"] }
+gpui-kit = { workspace = true, features = ["syntect"] }
 aurora-theme = { path = "../theme" }
 # Embeds the icon files (MIT). `debug-embed` so a debug build carries them too.
 rust-embed = { version = "8", features = ["debug-embed"] }
@@ -28,4 +28,4 @@ windows-sys = { version = "0.61", features = [
 
 # A standalone package: its own target folder, no root workspace.
 [dev-dependencies]
-gpui-kit = { version = "=1.1.0", features = ["syntect", "test-support"] }
+gpui-kit = { workspace = true, features = ["syntect", "test-support"] }

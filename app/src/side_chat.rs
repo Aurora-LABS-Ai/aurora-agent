@@ -262,6 +262,10 @@ impl SideChat {
             transcript.update(cx, |view, _| view.remember_in(&folder.join("side")));
         }
         let composer = cx.new(|cx| Composer::new(window, cx));
+        if !small {
+            // The small window writes in a line of its own, not in this box.
+            crate::selected::offer(&transcript, &composer, cx);
+        }
         let ring = composer.update(cx, |composer, cx| {
             composer.set_models(models.clone(), host.clone(), window, cx);
             composer.accept_queued(host.clone(), cx);
@@ -310,6 +314,7 @@ impl SideChat {
             cx.subscribe(&composer, |this, _, event, cx| match event {
                 ComposerEvent::Send(text) => this.send(text.clone(), cx),
                 ComposerEvent::Stop => this.stop(cx),
+                ComposerEvent::Waiting => crate::waiting::show(&this.composer, &this.transcript, cx),
             }),
             cx.subscribe(&transcript, |this, _, event, cx| this.asked(event, cx)),
             cx.subscribe(&prompts, |this, _, answer: &PromptAnswer, cx| {
@@ -662,6 +667,7 @@ impl Render for SideChat {
                             div()
                                 .debug_selector(|| "side-chat-error".into())
                                 .w_full()
+                                .max_w(theme::COLUMN_WIDTH)
                                 .text_role(Role::Help, cx)
                                 .text_color(color.text_muted)
                                 .child(error)
@@ -675,19 +681,29 @@ impl Render for SideChat {
                                 .overflow_y_scroll()
                                 .child(self.prompts.clone()),
                         )
-                        .child(div().flex_none().w_full().child(self.composer.clone())),
+                        .child(
+                            // The box stops growing at the column's width: in a
+                            // wider panel it stays under the replies.
+                            div()
+                                .flex()
+                                .flex_none()
+                                .flex_col()
+                                .items_center()
+                                .w_full()
+                                .child(self.composer.clone()),
+                        ),
                 )
             })
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::time::Instant;
 
     use aurora_panels::Kind;
     use gpui_kit::component::Root;
-    use gpui_kit::{AppContext as _, TestAppContext};
+    use gpui_kit::{size, AppContext as _, Entity, TestAppContext, VisualTestContext};
 
     use crate::{command, options::Options, shell::Shell};
 
@@ -727,5 +743,33 @@ mod tests {
             assert!(dock.is_open());
             assert_eq!(shell.selected, open, "the chat in the middle stays");
         });
+    }
+
+    /// The box keeps the middle of the panel, under the replies, also when the
+    /// panel is wider than the box gets.
+    ///
+    /// Run from `wake/agents_tests.rs`, with a chat open beside: a sample window
+    /// has no engine, and draws no side chat without one.
+    pub(crate) fn the_message_box_keeps_the_middle(cx: &mut VisualTestContext, shell: &Entity<Shell>) {
+        let before = cx.update(|window, _| window.viewport_size());
+        for (share, wide) in [(aurora_theme::DOCK_MIN_SHARE, false), (0.5, true)] {
+            shell.update(cx, |shell, cx| {
+                shell.dock.as_ref().expect("the panel").update(cx, |dock, cx| dock.set_width_share(share, cx));
+                cx.notify();
+            });
+            // The resize draws the panel as it is now.
+            cx.simulate_resize(size(aurora_theme::COLUMN_WIDTH * 3., aurora_theme::WINDOW_HEIGHT));
+            cx.run_until_parked();
+            let panel = cx.debug_bounds("side-chat").expect("the chat in the panel");
+            // The panel is drawn after the middle, so this is its box.
+            let boxed = cx.debug_bounds("composer-box").expect("its message box");
+            assert_eq!(panel.size.width > aurora_theme::COLUMN_WIDTH, wide, "{panel:?}");
+            assert!(boxed.left() >= panel.left(), "not the panel's box: {boxed:?} in {panel:?}");
+            assert!(boxed.size.width <= aurora_theme::COLUMN_WIDTH, "{boxed:?}");
+            let off = (boxed.center().x - panel.center().x).abs();
+            assert!(off <= aurora_theme::stroke::HAIRLINE, "{off:?} off the middle: {boxed:?} in {panel:?}");
+        }
+        cx.simulate_resize(before);
+        cx.run_until_parked();
     }
 }

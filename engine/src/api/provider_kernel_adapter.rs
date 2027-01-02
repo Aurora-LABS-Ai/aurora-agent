@@ -995,6 +995,7 @@ pub fn build_anthropic_body(request: &ApiRequest<'_>, config: &ProviderConfigSna
 
     if !request.tools.is_empty() {
         let mut tools: Vec<Value> = request.tools.iter().map(anthropic_tool_schema).collect();
+        stream_watched_input(&mut tools, config);
         if caching {
             // Anthropic caches the prefix UP TO each breakpoint, and the
             // request prefix is ordered tools → system → messages. Marking
@@ -1286,6 +1287,39 @@ fn anthropic_tool_schema(schema: &ToolSchema) -> Value {
         "description": schema.description,
         "input_schema": schema.input_schema,
     })
+}
+
+/// The tools whose text a person watches being written: the chat's step and
+/// the editor both draw it as it comes.
+const WATCHED_TOOLS: &[&str] = &["file_write", "file_edit"];
+
+/// Ask for a watched tool's input as the model writes it.
+///
+/// Without `eager_input_streaming` Anthropic holds each parameter back until
+/// its value is finished and checked, so a file of 400 lines arrived in one
+/// piece after a minute of nothing (2027-01-02). The price is that the input is
+/// no longer checked there: [`parse_tool_input`] does that here, and a value
+/// cut off in the middle is refused, never run.
+///
+/// Only on Anthropic's own two routes, like [`supports_prompt_caching`]'s
+/// caution: a gateway that does not know the field may answer 400.
+fn stream_watched_input(tools: &mut [Value], config: &ProviderConfigSnapshot) {
+    let provider_type = config.effective_provider_type();
+    let first_party = [
+        super::anthropic_api::ANTHROPIC_API_PROVIDER_TYPE,
+        super::claude_code::CLAUDE_CODE_PROVIDER_TYPE,
+    ]
+    .iter()
+    .any(|own| provider_type.eq_ignore_ascii_case(own));
+    if !first_party {
+        return;
+    }
+    for tool in tools {
+        let watched = tool["name"].as_str().is_some_and(|name| WATCHED_TOOLS.contains(&name));
+        if let (true, Some(tool)) = (watched, tool.as_object_mut()) {
+            tool.insert("eager_input_streaming".to_string(), Value::Bool(true));
+        }
+    }
 }
 
 /// Separates the session-stable half of the system prompt from the half that
@@ -5631,6 +5665,28 @@ mod tests {
 
         let body = build_anthropic_body(&caching_request(&messages, &tools), &config);
         assert!(!body.to_string().contains("cache_control"));
+    }
+
+    /// Anthropic holds a parameter back until it is finished unless the tool
+    /// asks for it live; a gateway may refuse the field.
+    #[test]
+    fn a_file_being_written_is_asked_for_live_on_anthropics_own_routes_only() {
+        let messages = [ConversationMessage::user_text("hi", 0)];
+        let tools = [tool_schema("file_read"), tool_schema("file_write"), tool_schema("file_edit")];
+        let asked = |provider_type: &str| {
+            let mut config = thinking_config();
+            config.provider_type = Some(provider_type.into());
+            let body = build_anthropic_body(&caching_request(&messages, &tools), &config);
+            (0..3)
+                .map(|at| body["tools"][at].get("eager_input_streaming").cloned())
+                .collect::<Vec<_>>()
+        };
+        for own in ["anthropic-api", "claude-code"] {
+            assert_eq!(asked(own), [None, Some(json!(true)), Some(json!(true))], "{own}");
+        }
+        for other in ["anthropic", "minimax", "some-gateway"] {
+            assert_eq!(asked(other), [None, None, None], "{other}");
+        }
     }
 
     #[test]

@@ -141,7 +141,7 @@ pub(super) struct CodeIndex {
     polling: bool,
     on_screen: bool,
     folders: Option<Result<FolderList, String>>,
-    /// The ticked state, not saved until "Save and rebuild".
+    /// The ticked state, not saved until "Save and index again".
     draft: Vec<String>,
     open: BTreeSet<String>,
     results: Entity<ui::InputState>,

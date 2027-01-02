@@ -67,30 +67,30 @@ fn token(scope: Scope) -> Option<Token> {
     }
 }
 
-/// The coloured runs of every line of `text`, offsets within the line. Empty
-/// for a file of an unknown kind or one too big.
-pub fn lines_colored(path: &str, text: &str) -> Vec<Spans> {
-    let extension = Path::new(path)
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or_default();
-    if extension.is_empty() || text.len() > MOST_BYTES {
-        return Vec::new();
+/// Reads a file's lines in order; what stands open at a line's end is known at
+/// the next one's start.
+#[derive(Clone)]
+struct Reader {
+    parser: ParseState,
+    scopes: ScopeStack,
+}
+
+impl Reader {
+    /// By the file's extension; `None` for an unknown one.
+    fn of(kind: &str) -> Option<Self> {
+        let syntax = SYNTAXES
+            .find_syntax_by_extension(kind)
+            .filter(|s| !kind.is_empty() && s.name != "Plain Text")?;
+        Some(Self {
+            parser: ParseState::new(syntax),
+            scopes: ScopeStack::new(),
+        })
     }
-    let syntaxes = &*SYNTAXES;
-    let Some(syntax) = syntaxes
-        .find_syntax_by_extension(extension)
-        .filter(|s| s.name != "Plain Text")
-    else {
-        return Vec::new();
-    };
-    let mut parser = ParseState::new(syntax);
-    let mut scopes = ScopeStack::new();
-    let mut out = Vec::new();
-    for line in LinesWithEndings::from(text) {
+
+    fn line(&mut self, line: &str) -> Spans {
         let mut spans = Spans::new();
         let length = line.trim_end_matches(['\n', '\r']).len();
-        if let Ok(operations) = parser.parse_line(line, syntaxes) {
+        if let Ok(operations) = self.parser.parse_line(line, &SYNTAXES) {
             let mut at = 0;
             let mut push = |from: usize, to: usize, scopes: &ScopeStack| {
                 let (from, to) = (from.min(length), to.min(length));
@@ -103,15 +103,68 @@ pub fn lines_colored(path: &str, text: &str) -> Vec<Spans> {
                 }
             };
             for (index, operation) in operations {
-                push(at, index, &scopes);
-                let _ = scopes.apply(&operation);
+                push(at, index, &self.scopes);
+                let _ = self.scopes.apply(&operation);
                 at = index;
             }
-            push(at, line.len(), &scopes);
+            push(at, line.len(), &self.scopes);
         }
-        out.push(spans);
+        spans
     }
-    out
+}
+
+/// The coloured runs of every line of `text`, offsets within the line. Empty
+/// for a file of an unknown kind or one too big.
+pub fn lines_colored(path: &str, text: &str) -> Vec<Spans> {
+    Growing::default().colored(path, text)
+}
+
+/// A line this long is left plain until it is finished: it would be read again
+/// from its start with every letter.
+const MOST_OPEN_LINE: usize = 2_000;
+
+/// The colours of a text that is still being written. A line that is finished
+/// is read once, so a long file costs no more at its end than at its start.
+#[derive(Default)]
+pub(super) struct Growing {
+    /// The file's extension.
+    kind: String,
+    reader: Option<Reader>,
+    /// The finished lines, as read.
+    read: String,
+    lines: Vec<Spans>,
+}
+
+impl Growing {
+    /// What [`lines_colored`] says of `text`, which has grown since last time.
+    pub fn colored(&mut self, path: &str, text: &str) -> Vec<Spans> {
+        if text.len() > MOST_BYTES {
+            return Vec::new();
+        }
+        // Only the kind of file counts: its answer may say the path in full.
+        let kind = Path::new(path).extension().and_then(|kind| kind.to_str()).unwrap_or_default();
+        if self.kind != kind || !text.starts_with(&self.read) {
+            *self = Self {
+                kind: kind.to_string(),
+                reader: Reader::of(kind),
+                ..Self::default()
+            };
+        }
+        let Some(reader) = &mut self.reader else {
+            return Vec::new();
+        };
+        let finished = text.rfind('\n').map_or(0, |at| at + 1);
+        for line in LinesWithEndings::from(&text[self.read.len()..finished]) {
+            self.lines.push(reader.line(line));
+        }
+        self.read.push_str(&text[self.read.len()..finished]);
+        let mut out = self.lines.clone();
+        let open = &text[finished..];
+        if !open.is_empty() && open.len() <= MOST_OPEN_LINE {
+            out.push(reader.clone().line(open));
+        }
+        out
+    }
 }
 
 #[cfg(test)]
@@ -129,5 +182,19 @@ mod tests {
         // A comment opened on the line above still colours this one.
         assert_eq!(lines[2].first().map(|(_, t)| *t), Some(Token::Comment));
         assert!(lines_colored("a.unknownkind", "let x").is_empty());
+    }
+
+    /// Letter by letter it says the same as the whole read at once.
+    #[test]
+    fn a_growing_text_is_coloured_like_a_finished_one() {
+        let text = "let s = \"hi\"; // why\n/* é open\nstill */ fn f() {}\n\nlet n = 12;";
+        let mut growing = Growing::default();
+        for (at, letter) in text.char_indices() {
+            let so_far = &text[..at + letter.len_utf8()];
+            assert_eq!(growing.colored("a.rs", so_far), lines_colored("a.rs", so_far), "{so_far:?}");
+        }
+        // Another text, or another kind of file, starts over.
+        assert_eq!(growing.colored("a.rs", "fn g"), lines_colored("a.rs", "fn g"));
+        assert!(growing.colored("a.unknownkind", "fn g").is_empty());
     }
 }

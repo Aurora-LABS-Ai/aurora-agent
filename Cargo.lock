@@ -1205,7 +1205,7 @@ dependencies = [
 
 [[package]]
 name = "aurora-window"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -4635,7 +4635,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "55fdd445b22974572102383c9d6ece249fb9344f78f90094412903b1aa06f984"
 dependencies = [
  "anyhow",
- "gpui",
+ "gpui-fast",
  "log",
  "reqwest 0.12.28",
  "rust-embed",

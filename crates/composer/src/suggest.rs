@@ -186,7 +186,8 @@ impl Composer {
         // The transcript must not scroll away under the pointer.
         cx.stop_propagation();
         let down = match event.delta {
-            ScrollDelta::Lines(by) => by.y < 0.,
+            // `Pages`: Windows set to turn a screen at a time.
+            ScrollDelta::Lines(by) | ScrollDelta::Pages(by) => by.y < 0.,
             ScrollDelta::Pixels(by) => by.y < Pixels::ZERO,
         };
         if self.suggest.stepped.is_some_and(|at| at.elapsed() < STEP_COOLDOWN) {

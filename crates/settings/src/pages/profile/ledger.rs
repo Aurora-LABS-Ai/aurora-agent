@@ -1,18 +1,20 @@
-//! "Where it goes": one card, four lists, sortable by any figure, filterable,
-//! with a row opening in place.
+//! "Where it goes": one panel, four lists, sortable by any figure, filterable,
+//! with a row opening in place. And the short lists the board shows of them.
 
 use aurora_theme::{self as theme, Role, TextRole as _};
 use aurora_ui as ui;
 use gpui_kit::base::Button;
 use gpui_kit::*;
 
-use super::data::UsageStats;
+use super::board::{self, Ranked};
+use super::data::{percent, UsageStats};
 use super::rows::{self, Row};
 use super::Profile;
-use crate::block::{setting, Block};
 
 /// How many rows a list shows before "Show all".
 const PAGE: usize = 10;
+/// How many a short list on the board shows.
+const TOP: usize = 8;
 const LISTS: [(&str, &str); 4] = [
     ("models", "Models"),
     ("providers", "Providers"),
@@ -23,12 +25,36 @@ const LISTS: [(&str, &str); 4] = [
 /// How wide one column of figures is when there is room; they give way
 /// before the name does.
 fn column_width() -> Pixels {
-    theme::MENU_WIDTH * 0.3
+    theme::MENU_WIDTH * 0.4
 }
 
 /// What a row's name keeps in a narrow window.
 fn name_width() -> Pixels {
     theme::MENU_WIDTH * 0.65
+}
+
+/// The first rows of a list by its first figure, each with its share of all.
+fn top(mut all: Vec<Row>) -> Vec<Ranked> {
+    rows::sort(&mut all, 0, false);
+    let figure = |row: &Row| row.cells.first().map_or(0, |c| c.value);
+    let whole: u64 = all.iter().map(figure).sum();
+    all.iter()
+        .take(TOP)
+        .filter(|row| figure(row) > 0)
+        .map(|row| Ranked {
+            name: row.name.clone(),
+            value: figure(row),
+            text: format!(
+                "{} · {}",
+                row.cells.first().map(|c| c.text.as_str()).unwrap_or_default(),
+                // A little is not nothing.
+                match percent(figure(row), whole) {
+                    0 => "<1%".to_string(),
+                    share => format!("{share}%"),
+                }
+            ),
+        })
+        .collect()
 }
 
 impl Profile {
@@ -46,7 +72,7 @@ impl Profile {
             .collect()
     }
 
-    fn rows_of(&self, stats: &UsageStats, cx: &App) -> Vec<Row> {
+    fn rows_of(&self, list: &str, stats: &UsageStats, cx: &App) -> Vec<Row> {
         let providers = self.provider_names(cx);
         let store = self.store.read(cx);
         let label = |key: &str| {
@@ -57,12 +83,34 @@ impl Profile {
                 .map(|m| m.display_label())
                 .unwrap_or_else(|| aurora_models::names::model_display_name(key))
         };
-        match self.list {
+        match list {
             "providers" => rows::provider_rows(&stats.requests_by_provider, &providers, label).0,
             "projects" => rows::project_rows(&stats.projects),
             "tools" => rows::tool_rows(&stats.top_tools),
             _ => rows::model_rows(&stats.models, label, &providers),
         }
+    }
+
+    /// The models that took the most billed tokens.
+    pub(super) fn top_models_panel(&self, stats: &UsageStats, cx: &App) -> Div {
+        let rows = top(self.rows_of("models", stats, cx));
+        let body = if rows.is_empty() {
+            board::nothing("No model recorded yet.", cx)
+        } else {
+            board::ranked("profile-top-model", &rows, cx)
+        };
+        board::panel("Top models", "Billed tokens", None, body, cx)
+    }
+
+    /// The tools the agent called most.
+    pub(super) fn top_tools_panel(&self, stats: &UsageStats, cx: &App) -> Div {
+        let rows = top(self.rows_of("tools", stats, cx));
+        let body = if rows.is_empty() {
+            board::nothing("No tool call recorded yet.", cx)
+        } else {
+            board::ranked("profile-top-tool", &rows, cx)
+        };
+        board::panel("Most used tools", "Calls", None, body, cx)
     }
 
     /// Choosing the sorted column turns it around.
@@ -72,7 +120,7 @@ impl Profile {
         cx.notify();
     }
 
-    pub(super) fn lists_block(&self, stats: &UsageStats, cx: &mut Context<Self>) -> Block {
+    pub(super) fn ledger_panel(&self, stats: &UsageStats, cx: &mut Context<Self>) -> Div {
         let t = theme::get(cx).clone();
         let page = cx.entity();
         let needle = self.filter.read(cx).value().trim().to_lowercase();
@@ -82,7 +130,7 @@ impl Profile {
             .sort
             .filter(|(c, _)| *c < columns.len())
             .unwrap_or((start, false));
-        let mut all = self.rows_of(stats, cx);
+        let mut all = self.rows_of(self.list, stats, cx);
         rows::sort(&mut all, column, ascending);
         let value = |r: &Row| r.cells.get(column).map_or(0, |c| c.value);
         let max = all.iter().map(value).max().unwrap_or(0).max(1);
@@ -120,21 +168,39 @@ impl Profile {
         let head = div()
             .flex()
             .flex_wrap()
+            .items_center()
             .justify_between()
             .gap(t.space.s2)
             .px(t.space.s4)
             .py(t.space.s3)
-            .child(pick)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(t.space.s3)
+                    .child(
+                        div()
+                            .text_role(Role::Strong, cx)
+                            .text_color(t.color.text)
+                            .child("Where it goes"),
+                    )
+                    .child(pick),
+            )
             .child(ui::search(&self.filter).width(theme::MENU_WIDTH));
-        let mut block = Block::new("Where it goes")
-            .line("models providers projects tool calls most used list filter", head);
+        let mut panel = ui::card(cx).child(head);
         if shown == 0 {
             let words = if needle.is_empty() {
                 "Nothing recorded yet.".to_string()
             } else {
                 format!("Nothing matches “{needle}”.")
             };
-            return block.row(setting(words), cx);
+            return panel.child(
+                div()
+                    .px(t.space.s4)
+                    .pb(t.space.s4)
+                    .child(board::nothing(words, cx)),
+            );
         }
 
         let heads = columns.iter().enumerate().map(|(at, label)| {
@@ -164,14 +230,17 @@ impl Profile {
                 .on_click(cx.listener(move |this, _, _, cx| this.sort_by(at, column, cx)))
                 .child(format!("{label}{arrow}"))
         });
-        let heads = div()
-            .flex()
-            .gap(t.space.s2)
-            .px(t.space.s4)
-            .py(t.space.s1)
-            .child(div().flex_1().min_w(name_width()))
-            .children(heads);
-        block = block.line("sort columns", heads);
+        panel = panel.child(
+            div()
+                .flex()
+                .gap(t.space.s2)
+                .px(t.space.s4)
+                .py(t.space.s1)
+                .border_t(theme::stroke::HAIRLINE)
+                .border_color(t.color.border)
+                .child(div().flex_1().min_w(name_width()))
+                .children(heads),
+        );
 
         for (at, row) in matches.iter().take(shown).enumerate() {
             let opens = row.opens();
@@ -221,7 +290,12 @@ impl Profile {
                     .text_color(t.color.text_muted)
                     .child(c.text.clone())
             });
-            let mut line = div().flex().flex_col().w_full();
+            let mut line = div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .border_t(theme::stroke::HAIRLINE)
+                .border_color(t.color.border);
             let face = div()
                 .flex()
                 .items_center()
@@ -279,7 +353,7 @@ impl Profile {
                         .children(row.lines.iter().cloned().map(quiet)),
                 );
             }
-            block = block.line(format!("{} {}", row.name, row.note), line);
+            panel = panel.child(line);
         }
         if needle.is_empty() && matches.len() > PAGE {
             let words = if self.all {
@@ -295,8 +369,41 @@ impl Profile {
                     });
                 },
             );
-            block = block.line("show all", div().px(t.space.s2).py(t.space.s1).child(more));
+            panel = panel.child(
+                div()
+                    .px(t.space.s2)
+                    .py(t.space.s1)
+                    .border_t(theme::stroke::HAIRLINE)
+                    .border_color(t.color.border)
+                    .child(more),
+            );
         }
-        block
+        panel
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // By name: `super::*` would bring GPUI's own `test` macro.
+    use super::{rows, top};
+    use crate::pages::profile::data::ToolUsage;
+
+    #[test]
+    fn a_short_list_is_the_largest_first_with_their_share_of_all() {
+        let tool = |name: &str, count| ToolUsage { name: name.into(), count };
+        let mut tools = vec![tool("grep", 100), tool("file_read", 600), tool("never", 0)];
+        tools.extend((0..9).map(|n| tool(&format!("t{n}"), 33)));
+        tools.push(tool("once", 3));
+        let short = top(rows::tool_rows(&tools));
+        // Eight at most, the share counted over all of them (1,000 calls).
+        assert_eq!(short.len(), 8);
+        assert_eq!((short[0].name.as_str(), short[0].text.as_str()), ("file_read", "600 · 60%"));
+        assert_eq!((short[1].name.as_str(), short[1].text.as_str()), ("grep", "100 · 10%"));
+        assert_eq!((short[2].name.as_str(), short[2].text.as_str()), ("t0", "33 · 3%"));
+        // A tool never called is not listed, and a little is not nothing.
+        let few = top(rows::tool_rows(&[tool("much", 997), tool("once", 3), tool("never", 0)]));
+        assert_eq!(few.len(), 2);
+        assert_eq!(few[1].text, "3 · <1%");
+        assert!(top(rows::tool_rows(&[])).is_empty());
     }
 }

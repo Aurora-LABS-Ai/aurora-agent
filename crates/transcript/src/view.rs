@@ -14,6 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use aurora_chat_model::{ToolStatus, ChatEvent, Item, Picture, Transcript};
 use aurora_theme::{self as theme, Role, TextRole as _};
+use aurora_ui::menu::ContextMenuExt as _;
 use aurora_ui::{jump_to_end, Name};
 use gpui_kit::base::text::{MarkdownExtensions, TextView, TextViewState};
 use gpui_kit::base::SelectableText;
@@ -29,13 +30,14 @@ use crate::edit::Editing;
 use crate::glide::{Clicked, Glide};
 use crate::made::Made;
 use crate::mentions::{marked_words, Chip};
-use crate::headroom::{Headroom, Pin, Place, State};
+use crate::headroom::{Headroom, Pin, Place};
 use crate::markdown::{extensions, Around};
 use crate::motion::{Grow, InRoom, Room as _, Unfold, Whole};
 use aurora_ui::reply_style;
 use crate::pictures::Pictures;
 use crate::pills::{chip_icon, Pills};
 use crate::reveal::Reveal;
+use crate::selected::{self, Selected};
 use crate::work_log::card::{card, gutter, off_spine, on_spine, Card, CardState, Header};
 use crate::work_log::entries::{entries, Entry};
 use crate::work_log::follow::Scroll;
@@ -44,6 +46,7 @@ use crate::work_log::mcp::{self, McpServer};
 use crate::work_log::header::{argument, is_arriving, now_doing, tally_line, Speed};
 use crate::notes;
 use crate::work_log::model::{Call, NoteKind, Placement, Row};
+use crate::diff::Heights;
 use crate::work_log::results::{self, Shown};
 use crate::work_log::runs::{self, RunState};
 use crate::work_log::split::{is_long_text, is_work, Tally};
@@ -63,12 +66,15 @@ mod options;
 mod opening;
 mod plain;
 mod question;
+mod said;
 mod short;
 mod travel;
+mod wheel;
 use question::Question;
 use travel::Travel;
 
 pub use options::{use_saved_options, Options, TextPace, GLIDE_MS};
+pub use said::{Waiting, WaitingAsk};
 pub use short::LastReply;
 use options::SavedOptions;
 
@@ -216,6 +222,9 @@ pub enum TranscriptEvent {
         text: String,
         pictures: Vec<Picture>,
     },
+    /// What the person did with the message that waits for the model. The
+    /// message box keeps it.
+    Waiting { chat_id: String, what: WaitingAsk },
 }
 
 impl EventEmitter<TranscriptEvent> for TranscriptView {}
@@ -239,6 +248,9 @@ pub struct TranscriptView {
     pub(crate) open_steps: HashSet<String>,
     /// Where the reader left each opened result.
     results: HashMap<String, Rc<RefCell<Scroll>>>,
+    /// How tall the lines of each opened edit are, so only those near the view
+    /// are made.
+    lines: HashMap<String, Rc<RefCell<Vec<Heights>>>>,
     /// The reader clicked something: the chat stays where it is until they
     /// scroll to the end or ask for it.
     pinned: bool,
@@ -247,7 +259,10 @@ pub struct TranscriptView {
     pictures: Pictures,
     /// The pinned question: what it decides, what is drawn, and how.
     head: Headroom,
-    head_top: f32,
+    /// The question at the top edge, as last found, and how far past it is.
+    edge: Option<(usize, Place)>,
+    /// Where the page stood in the last frame the reader dragged the thumb.
+    thumb: Option<f32>,
     /// The last change of the pinned copy: its number, whether it came in, and
     /// whether it was placed without a slide.
     slide: (usize, bool, bool),
@@ -264,10 +279,15 @@ pub struct TranscriptView {
     summaries: HashMap<String, Option<Summary>>,
     /// What `/` put on each of the person's messages, by item id.
     chips: HashMap<String, Vec<Chip>>,
+    /// The message that waits for the model, by chat, and how many there were.
+    waits: HashMap<String, said::Line>,
+    waited: usize,
     /// The step or card just clicked, and whether the rows were laid out with
     /// it once; then the page's own move after it (`glide.rs`).
     clicked: Option<(Clicked, bool)>,
     glide: Option<Glide>,
+    /// Where the last frame stood: what is on screen until the next one.
+    drawn: Option<ListOffset>,
     /// Pictures and background outcomes read for `generate_image` steps.
     pub(crate) made: Made,
     pub(crate) canvas_offer: bool,
@@ -276,8 +296,8 @@ pub struct TranscriptView {
     editing: Option<Editing>,
     /// The dropped connection being got back, if any.
     retrying: Option<SharedString>,
-    /// The reader moved the view since the last frame.
-    moved_by_reader: bool,
+    /// The reader's hand moved the page since the last frame.
+    moved_by_hand: bool,
     /// Where inline canvases read their documents; without it they stay steps.
     canvas_host: Option<Arc<dyn Host>>,
     canvases: HashMap<String, Entity<InlineDocument>>,
@@ -286,6 +306,8 @@ pub struct TranscriptView {
     unfolded: HashSet<String>,
     /// Off until the window says it does them.
     retry: bool,
+    /// Takes selected words into the message box; none offers only Copy.
+    take_selected: Option<Rc<selected::Take>>,
     stop_waiting: bool,
     mcp: Rc<[McpServer]>,
     /// Off until the window says it can move a command to the background.
@@ -307,13 +329,17 @@ pub struct TranscriptView {
     question: Option<Question>,
     room: Pixels,
     /// Which question each chat was left at.
-    asked: HashMap<String, String>,
+    asked: HashMap<String, Question>,
     /// The height of each reply written in this turn, as it follows its lines.
     grows: HashMap<String, Rc<RefCell<Grow>>>,
     /// Results opening or folding now (`view/opening.rs`).
     unfolds: HashMap<String, Rc<RefCell<Unfold>>>,
     /// The page on its way to the end of the chat.
     travel: Option<Travel>,
+    /// A turn of the mouse wheel the page is still taking up (`view/wheel.rs`),
+    /// and which of a frame's rows listens for it.
+    wheel: Option<wheel::Wheel>,
+    ear: Rc<wheel::Ear>,
     /// Background runs, by the call that started each.
     runs: HashMap<String, RunState>,
     /// Runs of calls that are being worked on, or were a moment ago: until
@@ -357,8 +383,8 @@ impl TranscriptView {
                 view.update(cx, |view, cx| {
                     // The reader's hand goes before the page's own.
                     (view.glide, view.clicked, view.travel) = (None, None, None);
+                    view.wheel = None;
                     view.release();
-                    view.moved(true);
                     cx.notify();
                 })
                 .ok();
@@ -396,12 +422,14 @@ impl TranscriptView {
             markdown: HashMap::new(),
             open_steps: HashSet::new(),
             results: HashMap::new(),
+            lines: HashMap::new(),
             pinned: false,
             cards: HashMap::new(),
             remembered: OpenCards::default(),
             pictures: Pictures::default(),
             head: Headroom::default(),
-            head_top: 0.0,
+            edge: None,
+            thumb: None,
             slide: (0, false, true),
             head_height: 0.0,
             options: options.unwrap_or_default(),
@@ -410,19 +438,23 @@ impl TranscriptView {
             chapter_choice: HashMap::new(),
             summaries: HashMap::new(),
             chips: HashMap::new(),
+            waits: HashMap::new(),
+            waited: 0,
             clicked: None,
             glide: None,
+            drawn: None,
             made: Made::default(),
             canvas_offer: false,
             edit: false,
             editing: None,
             retrying: None,
-            moved_by_reader: false,
+            moved_by_hand: false,
             canvas_host: None,
             canvases: HashMap::new(),
             long: HashSet::new(),
             unfolded: HashSet::new(),
             retry: false,
+            take_selected: None,
             stop_waiting: false,
             background: false,
             handing: HashSet::new(),
@@ -438,6 +470,8 @@ impl TranscriptView {
             grows: HashMap::new(),
             unfolds: HashMap::new(),
             travel: None,
+            wheel: None,
+            ear: Rc::default(),
             runs: runs.unwrap_or_default(),
             lingering: HashMap::new(),
             now_ms: now_ms(),
@@ -597,8 +631,8 @@ impl TranscriptView {
         self.pictures.clear();
         self.canvases.clear();
         // A chat just opened is not the reader scrolling up.
-        self.head.reset(State::Hidden);
-        self.head_top = 0.0;
+        self.head.reset();
+        (self.edge, self.thumb, self.drawn) = (None, None, None);
         self.slide = (self.slide.0, false, true);
         self.retrying = None;
         self.editing = None;
@@ -609,6 +643,7 @@ impl TranscriptView {
         self.grows.clear();
         self.unfolds.clear();
         (self.glide, self.clicked, self.travel) = (None, None, None);
+        self.wheel = None;
         self.lingering.clear();
         self.clock = None;
         self.entries = self.build();
@@ -678,6 +713,8 @@ impl TranscriptView {
         if let Some(text) = &self.chat.failure {
             built.push(Entry::Error { text: text.clone() });
         }
+        // Last, whatever still comes: the model reads it after that.
+        built.extend(self.waiting_row());
         built
     }
 
@@ -687,6 +724,7 @@ impl TranscriptView {
             self.retrying = None;
             self.remeasure_room();
         }
+        self.waiting_was_read(event, cx);
         if !self.chat.apply(event) {
             return;
         }
@@ -982,20 +1020,27 @@ impl TranscriptView {
         cx.notify();
     }
 
-    /// The view has moved since last looked: tell the pinned question by how
-    /// much and whose doing it was.
-    fn moved(&mut self, reader: bool) {
-        let top = -f32::from(self.list.scroll_px_offset_for_scrollbar().y);
-        let delta = top - self.head_top;
-        // Only a view that moved says anything (before its first layout it
-        // reads as at the top).
-        if delta == 0.0 {
+    /// The reader's own hand moved the page by this much (positive is down):
+    /// the wheel, a touchpad, a key, the thumb. The only thing the pinned
+    /// question listens to.
+    fn hand(&mut self, delta: f32) {
+        if delta != 0.0 {
+            self.head.hand(delta);
+            self.moved_by_hand = true;
+        }
+    }
+
+    /// How far the thumb in the reader's hand took the page since the last
+    /// frame. A frame in which the rows are measured again says nothing.
+    fn follow_the_thumb(&mut self) {
+        if !self.list.is_scrollbar_dragging() {
+            self.thumb = None;
             return;
         }
-        self.head_top = top;
-        let streaming = self.chat.running && self.list.is_following_tail();
-        self.head.travel(delta, reader, streaming, top);
-        self.moved_by_reader |= reader && delta != 0.0;
+        let at = -f32::from(self.list.scroll_px_offset_for_scrollbar().y);
+        if let Some(from) = self.thumb.replace(at) {
+            self.hand(at - from);
+        }
     }
 
     /// What stands around the running card's body, as last drawn: its row less
@@ -1034,7 +1079,9 @@ impl TranscriptView {
             self.list
                 .bounds_for_item(at)
                 .is_some_and(|bounds| bounds.bottom() > edge + theme::stroke::HAIRLINE)
-        })?;
+        });
+        // A frame in which no row has its place yet says nothing new.
+        let Some(first) = first else { return self.edge };
         let question = (0..=first)
             .rev()
             .find(|&at| matches!(self.entries[at], Entry::User { .. }))?;
@@ -1061,32 +1108,32 @@ impl TranscriptView {
     /// has just grown has no place yet, which read as "no question above": the
     /// pinned copy left for a frame and slid back in, once per streamed word.
     fn over_the_list(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        // A thumb being dragged is the reader; anything else the follow or layout.
-        self.moved(self.list.is_scrollbar_dragging());
+        self.drawn = Some(self.list.logical_scroll_top());
+        self.follow_the_thumb();
         self.hold_question(window, cx);
+        if self.is_at_end() {
+            self.head.at_the_end();
+        }
         let pinned = self.pinned(window, cx);
         let space = theme::get(cx).space;
         self.note_the_end(f32::from(space.s3));
-        let away = if self.is_question_held() {
-            // The room under it is no part of the chat to go to.
-            false
-        } else if self.pinned {
-            // Only when something real is out of view: the kept room is not.
-            self.entries.len().checked_sub(1).is_some_and(|last| {
+        // The arrow is for something of the chat that is out of view below. The
+        // room kept under a question is no part of it, and neither is where the
+        // list counts its own end: asked that, it showed the arrow with the last
+        // line in view (Alvan's recording, 2026-12-31).
+        let away = !self.is_question_held()
+            && (self.pinned || !self.list.is_following_tail())
+            && self.entries.len().checked_sub(1).is_some_and(|last| {
                 self.list
                     .bounds_for_item(last)
                     .is_none_or(|item| item.bottom() > self.list.viewport_bounds().bottom())
-            })
-        } else {
-            !self.list.is_following_tail()
-                && self.list.max_offset_for_scrollbar().y > px(0.)
-                && self.list.is_scrolled_to_end() != Some(true)
-        };
+            });
         // Not while a card opens or closes, or the page glides after a click:
         // what is out of view is still moving.
         let folding = self.cards.values().any(CardState::is_folding);
         self.after_click(folding, window, cx);
         self.go_on(window, cx);
+        self.roll_on(window, cx);
         let gliding = self.glide.is_some()
             || self.clicked.is_some()
             || self.travel.is_some()
@@ -1124,9 +1171,10 @@ impl TranscriptView {
     /// The pinned copy of the question, and the fade under the top edge when
     /// there is none.
     fn pinned(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let reader = std::mem::take(&mut self.moved_by_reader);
+        let by_hand = std::mem::take(&mut self.moved_by_hand);
         let found = self.at_the_edge(cx);
-        // With work cards the question slides away and back (`useQuestionHeadroom`).
+        self.edge = found;
+        // With work cards the question slides away and back (`headroom.rs`).
         // Without them it is pinned while the reader asks for that, or not at all.
         let cards = self.options.work_cards;
         // A new question is on its way to the top: the one before it leaves, or
@@ -1140,18 +1188,19 @@ impl TranscriptView {
         });
         let showing = pin == Pin::Pinned;
         if showing != self.slide.1 {
-            // Slid when the reader did it or the follow did; placed when the
-            // page moved under the view.
+            // Slid over the reply; placed where it takes over from the question
+            // itself.
             let place = found.map(|(_, place)| place);
-            let slides = coming_up || cards && (reader || (self.chat.running && place == Some(Place::Past)));
+            let slides = coming_up || cards && (by_hand || place == Some(Place::Past));
             self.slide = (self.slide.0 + 1, showing, !slides);
         }
-        let top = self.head_top;
+        let first = self.list.logical_scroll_top();
+        let scrolled = first.item_ix > 0 || first.offset_in_item > px(0.0);
         let t = theme::get(cx);
         let color = t.color;
         let reduce = t.reduce_motion;
         let mut layer = div().absolute().top_0().left_0().right_0();
-        if !showing && top > 0.0 {
+        if !showing && scrolled {
             layer = layer.child(
                 // Over the rows: it must take no room in the layer.
                 div().absolute().top_0().left_0().h(theme::EDGE_FADE).w_full().bg(linear_gradient(
@@ -1293,14 +1342,19 @@ impl TranscriptView {
     /// whatever arrives or folds under it.
     pub(crate) fn freeze(&mut self) {
         (self.glide, self.clicked, self.travel) = (None, None, None);
+        self.wheel = None;
         // The list's own place, not one worked out from where rows were drawn: a
         // row whose text has just grown has no place until the next frame, and
         // the next row that had one took the view somewhere else.
-        let held = self.list.logical_scroll_top();
-        // Sent to the end and not drawn there yet: there is no row to hold, and
-        // the room kept below would be all there is to see.
+        let mut held = self.list.logical_scroll_top();
         if held.item_ix >= self.list.item_count() {
-            return;
+            // Sent to the end and not drawn there yet: what is on screen is the
+            // last frame's. Without one there is no row to hold, and the room
+            // kept below would be all there is to see.
+            let Some(drawn) = self.drawn.filter(|at| at.item_ix < self.list.item_count()) else {
+                return;
+            };
+            held = drawn;
         }
         self.list.set_follow_mode(FollowMode::Normal);
         self.list.scroll_to(held);
@@ -1356,14 +1410,16 @@ impl TranscriptView {
 
     /// The room changed: every row is measured again, and the reader keeps
     /// their place.
-    fn resized(&mut self, size: Size<Pixels>, cx: &mut Context<Self>) {
-        if size != self.view {
-            self.view = size;
-            self.list.remeasure();
-            // A change of width forgets every height.
-            self.guess_heights();
-            cx.notify();
+    fn resized(&mut self, size: Size<Pixels>) -> bool {
+        if size == self.view {
+            return false;
         }
+        self.view = size;
+        self.thumb = None;
+        self.list.remeasure();
+        // A change of width forgets every height.
+        self.guess_heights();
+        true
     }
 
     /// Give every row not yet drawn a guessed height. With none it counts for
@@ -1393,7 +1449,13 @@ impl TranscriptView {
     }
 
     /// A call's opened step. A made picture needs the view: it reads files.
-    fn opened_call(&mut self, call: &Call, follow: bool, cx: &mut Context<Self>) -> Option<Opened> {
+    fn opened_call(
+        &mut self,
+        call: &Call,
+        follow: bool,
+        width: Pixels,
+        cx: &mut Context<Self>,
+    ) -> Option<Opened> {
         // A picture that was made, captured or read is drawn; it needs the
         // view, which reads the file.
         let pictured = call.tool == "generate_image"
@@ -1403,7 +1465,17 @@ impl TranscriptView {
             )
                 && crate::made::holds_picture(call.result.as_deref()));
         if !pictured || !self.is_shown(&call.id) {
-            let opened = self.opened(&call.id, follow, cx, |cx| results::show(call, cx));
+            let place = if self.is_shown(&call.id) {
+                results::Place {
+                    files: self.lines.entry(call.id.clone()).or_default().clone(),
+                    seen: self.results.get(&call.id).map(|scroll| scroll.borrow().sight()).unwrap_or_default(),
+                    width,
+                }
+            } else {
+                self.lines.remove(&call.id);
+                results::Place::default()
+            };
+            let opened = self.opened(&call.id, follow, cx, |cx| results::show(call, &place, cx));
             return opened.map(|opened| Opened { corner: results::corner(call), ..opened });
         }
         let body = self.made_picture(call, cx);
@@ -1419,7 +1491,7 @@ impl TranscriptView {
         toggle: Toggle,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mut opened = self.opened_call(call, call.running, cx);
+        let mut opened = self.opened_call(call, call.running, width, cx);
         if let (Some(opened), true) = (opened.as_mut(), call.tool.starts_with("mcp_")) {
             // The only place the chat says a payload left, and unasked.
             let words = mcp::delivery(&call.tool, &self.mcp);
@@ -1703,7 +1775,7 @@ impl TranscriptView {
                 if call.tool == "present_artifact" {
                     return vec![(id.clone(), self.document_card(call, width, cx))];
                 }
-                let opened = self.opened_call(call, false, cx);
+                let opened = self.opened_call(call, false, width, cx);
                 let element = step(call_line(call), opened, width, toggle, cx);
                 vec![(id.clone(), element)]
             }
@@ -1784,35 +1856,6 @@ impl TranscriptView {
         }
     }
 
-    /// A message sent while the turn ran, among its steps: the same box as every
-    /// other message of the person's, with its pictures and pills.
-    fn said(
-        &mut self,
-        id: &str,
-        text: &str,
-        width: Pixels,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let pictures = self.chat.items.iter().rev().find_map(|item| match item {
-            Item::User { id: other, pictures, .. } if other == id => Some(pictures.clone()),
-            _ => None,
-        });
-        let tiles = pictures
-            .filter(|pictures| !pictures.is_empty())
-            .map(|pictures| self.pictures.tiles(id, &pictures, cx).into_any_element());
-        let text = SharedString::from(text.to_string());
-        let words = (!text.is_empty()).then(|| self.message_words(id, text.clone(), cx));
-        let copy = copy_button(SharedString::from(format!("copy-user:{id}")), text, window, cx)
-            .into_any_element();
-        let shown = self.options.actions_visible;
-        let id = id.to_string();
-        div()
-            .w(width)
-            .child(message_band(tiles, words, copy, shown, cx).debug_selector(move || format!("user-{id}")))
-            .into_any_element()
-    }
-
     fn card_element(
         &mut self,
         at: usize,
@@ -1872,17 +1915,19 @@ impl TranscriptView {
                 // Here when the chat was opened: it did not arrive.
                 let arrives =
                     self.options.smooth_tools && !reduce && !moves_in && !self.here.contains(&id);
+                // Under one name from first to last: what moves inside a row (its
+                // tick fading in, the spinner) is known by the names around it,
+                // and starts over when one of them goes.
+                let name = SharedString::from(format!("arrive:{id}"));
                 let element = if arrives && is_arriving(started, running, now) {
                     div()
                         .child(element)
-                        .with_animation(
-                            SharedString::from(format!("arrive:{id}")),
-                            Animation::new(theme::motion::SLOW),
-                            |this, t| this.opacity(t),
-                        )
+                        .with_animation(name, Animation::new(theme::motion::SLOW), |this, t| this.opacity(t))
                         .into_any_element()
-                } else {
+                } else if moves_in {
                     element
+                } else {
+                    div().id(name).child(element).into_any_element()
                 };
                 rows.push(Child { id, element });
             }
@@ -1890,18 +1935,29 @@ impl TranscriptView {
         // What is written under the running card is laid out with it, where it
         // will sit once the card takes it.
         let mut below = Vec::new();
+        let mut joined = 0;
         if running && self.running_card() == Some(at) {
             for entry in self.entries[at + 1..].to_vec() {
                 let Entry::Row(row) = entry else { continue };
+                let said = matches!(row, Row::Note { kind: NoteKind::Said, .. });
                 // These rows share the running card's layout, not its chapter state.
                 for (id, element) in self.row_elements(&row, None, false, width, window, cx) {
-                    let element = off_spine(element, width, cx);
+                    // A message right under the last step stands on the spine
+                    // already, so nothing moves when the card takes it. It is not
+                    // one of the card's own: those are no controls while it is
+                    // closed, and this one has an "Edit".
+                    let element = if said && self.options.spine && below.len() == joined {
+                        joined += 1;
+                        on_spine(element, width, true, cx)
+                    } else {
+                        off_spine(element, width, cx)
+                    };
                     below.push(Child { id, element });
                 }
             }
         }
         // Every row sits on the spine; the last one ends it.
-        let count = rows.len();
+        let count = rows.len() + joined;
         for (number, row) in rows.iter_mut().enumerate() {
             let element = std::mem::replace(&mut row.element, Empty.into_any_element());
             row.element = if self.options.spine {
@@ -2025,6 +2081,16 @@ impl TranscriptView {
         cx.notify();
     }
 
+    /// Offer "Add to message" and "Add as quote" on selected words.
+    pub fn offer_selected(
+        &mut self,
+        take: impl Fn(Selected, &mut Window, &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.take_selected = Some(Rc::new(take));
+        cx.notify();
+    }
+
     /// Show "Retry" on a finished or failed turn.
     pub fn offer_retry(&mut self, offer: bool, cx: &mut Context<Self>) {
         self.retry = offer;
@@ -2053,8 +2119,9 @@ impl TranscriptView {
     /// What `/` put on the open chat's messages, by item id. The window reads
     /// them from the saved chat.
     pub fn set_chips(&mut self, chips: HashMap<String, Vec<Chip>>, cx: &mut Context<Self>) {
-        if self.chips != chips {
-            self.chips = chips;
+        let before = std::mem::replace(&mut self.chips, chips);
+        self.chips_that_wait();
+        if self.chips != before {
             self.remeasure();
             cx.notify();
         }
@@ -2434,11 +2501,13 @@ impl TranscriptView {
                     .children(copy)
                     .into_any_element();
                 let id = id.clone();
+                let away = self.is_question_away(&id).then(|| format!("away-{id}"));
                 div()
                     .w_full()
                     .flex()
                     .flex_col()
                     .gap(space.s1)
+                    .when_some(away, |this, name| this.opacity(0.0).debug_selector(move || name))
                     .children(self.user_label.clone().map(|label| {
                         div().text_role(Role::Quiet, cx).text_color(color.text_subtle).child(label)
                     }))
@@ -2616,10 +2685,12 @@ impl TranscriptView {
 impl Render for TranscriptView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.scale = window.scale_factor();
+        self.ear.new_frame();
         self.write_out(window);
         self.grow_on();
         self.open_on();
         self.measure_running_card(cx);
+        self.note_away();
         let t = theme::get(cx);
         let color = t.color;
         let font = t.ui_font.clone();
@@ -2641,19 +2712,26 @@ impl Render for TranscriptView {
         .size_full();
 
         // The list's real size, read where it is laid out: a card's width and
-        // height follow it, whatever else in the window changes.
+        // height follow it, whatever else in the window changes. It stands before
+        // the list, so the rows are made for the size they get in this frame. Told
+        // a frame later, a running card was too short for a view that had just
+        // grown, and the page showed the question over it for that frame (seen on
+        // film, 2027-01-02: a box under the chat that closed).
         let me = cx.entity().downgrade();
         let measure = canvas(
-            move |bounds, _, cx| {
-                let size = bounds.size;
-                cx.defer(move |cx| {
-                    me.update(cx, |view, cx| view.resized(size, cx)).ok();
-                });
+            move |bounds, window, cx| {
+                me.update(cx, |view, cx| {
+                    if view.resized(bounds.size) {
+                        view.draw_again(window, cx);
+                    }
+                })
+                .ok();
             },
             |_, _, _, _| {},
         )
         .absolute()
         .size_full();
+        let take = self.take_selected.clone();
 
         div()
             .size_full()
@@ -2675,13 +2753,17 @@ impl Render for TranscriptView {
                     .relative()
                     .overflow_hidden()
                     .debug_selector(|| "chat-list".into())
+                    .id("chat-list")
                     // Heard after the list has scrolled, in the same event.
                     .on_scroll(cx.listener(|this, _, _, _| this.stop_at_the_end()))
                     .child(measure)
                     .child(
                         list(
                             self.list.clone(),
-                            cx.processor(|this, at, window, cx| this.row(at, window, cx)),
+                            cx.processor(|this, at, window, cx| {
+                                let row = this.row(at, window, cx);
+                                this.hearing(at, row, cx)
+                            }),
                         )
                         .size_full(),
                     )
@@ -2695,7 +2777,10 @@ impl Render for TranscriptView {
                             .right_0()
                             .w(theme::SCROLLBAR_WIDTH)
                             .child(Scrollbar::vertical(&self.place)),
-                    ),
+                    )
+                    .context_menu(move |popup, window, cx| {
+                        selected::build(popup, take.clone(), window, cx)
+                    }),
             )
 
     }

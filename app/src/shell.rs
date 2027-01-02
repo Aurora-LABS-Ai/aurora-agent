@@ -14,7 +14,7 @@ use aurora_engine_link::ModelChoice;
 use aurora_host::Host;
 use aurora_models::Models;
 use aurora_panels::{
-    chips::{BackgroundRuns, Checklist, SubAgents, SubagentRail},
+    chips::{BackgroundRuns, Checklist, CodeIndex, SubAgents, SubagentRail},
     Dock, Kind, Tab,
 };
 use crate::wake::Wakes;
@@ -173,6 +173,8 @@ pub struct Shell {
     pub waiting_notices: HashMap<String, Vec<Notice>>,
     /// The checklist chip in the header and the background runs chip.
     pub checklist: Option<Entity<Checklist>>,
+    /// The project's code index, in the header while it needs the person.
+    pub code_index: Option<Entity<CodeIndex>>,
     /// The sub-agents' cards on the icon rail.
     pub agent_rail: Option<Entity<SubagentRail>>,
     pub agent_rail_events: Option<Subscription>,
@@ -213,6 +215,7 @@ impl Shell {
             transcript.update(cx, |view, _| view.remember_in(&folder));
         }
         let composer = cx.new(|cx| Composer::new(window, cx));
+        crate::selected::offer(&transcript, &composer, cx);
         let prompts = cx.new(|cx| PromptDock::new(window, cx));
         prompts.update(cx, |dock, _| dock.follow(transcript.clone()));
         let search =
@@ -245,10 +248,14 @@ impl Shell {
             cx.subscribe(&composer, |this, _, event, cx| match event {
                 ComposerEvent::Send(text) => this.send(text.clone(), cx),
                 ComposerEvent::Stop => this.stop(cx),
+                ComposerEvent::Waiting => crate::waiting::show(&this.composer, &this.transcript, cx),
             }),
             cx.subscribe(&transcript, |this, _, event, cx| match event {
                 TranscriptEvent::RunInBackground { tool_use_id } => {
                     this.run_in_background(tool_use_id.clone(), cx)
+                }
+                TranscriptEvent::Waiting { chat_id, what } => {
+                    crate::waiting::ask(&this.composer, chat_id, what, cx)
                 }
                 TranscriptEvent::StopWaiting { chat_id, tool_use_id } => {
                     this.stop_waiting(chat_id.clone(), tool_use_id.clone(), cx)
@@ -384,6 +391,7 @@ impl Shell {
             prompts,
             waiting_notices: HashMap::new(),
             checklist: None,
+            code_index: None,
             agent_rail: None,
             agent_rail_events: None,
             sub_agents: None,

@@ -12,9 +12,9 @@ ui = ["dep:gpui-kit", "dep:aurora-theme", "dep:aurora-ui"]
 [dependencies]
 serde_json = { version = "1", features = ["preserve_order"] }
 url = "2"
-gpui-kit = { version = "=1.1.0", features = ["syntect"], optional = true }
+gpui-kit = { workspace = true, features = ["syntect"], optional = true }
 aurora-theme = { path = "../theme", optional = true }
 aurora-ui = { path = "../ui", optional = true }
 
 [dev-dependencies]
-gpui-kit = { version = "=1.1.0", features = ["syntect", "test-support"] }
+gpui-kit = { workspace = true, features = ["syntect", "test-support"] }

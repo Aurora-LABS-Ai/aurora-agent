@@ -1,11 +1,15 @@
 //! A line diff of one file, worked out once and drawn by [`DiffView`]. The edit
 //! result and the Review panel use the same one.
 
+mod coming;
 mod highlight;
 mod lines;
+mod near;
 mod split;
 mod view;
 
+pub(crate) use coming::ComingDiff;
+pub(crate) use near::{Fit, Heights, Near};
 pub use highlight::{lines_colored, Spans, Token};
 pub use lines::{lines_of, Kind, Line};
 pub use split::SplitDiff;

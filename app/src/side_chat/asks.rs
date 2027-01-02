@@ -139,6 +139,9 @@ impl SideChat {
                 })
                 .detach();
             }
+            TranscriptEvent::Waiting { chat_id, what } => {
+                crate::waiting::ask(&self.composer, chat_id, what, cx)
+            }
             TranscriptEvent::StopWaiting { chat_id, tool_use_id } => {
                 let (chat, call) = (chat_id.clone(), tool_use_id.clone());
                 self.shell.update(cx, |shell, cx| shell.stop_waiting(chat, call, cx));

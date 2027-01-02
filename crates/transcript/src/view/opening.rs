@@ -168,3 +168,95 @@ impl TranscriptView {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use aurora_chat_model::{ChatEvent, Item, ToolCall, ToolStatus, Transcript};
+    use gpui_kit::component::Root;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{px, size, AppContext as _, Modifiers, TestAppContext, VisualTestContext};
+
+    use super::TranscriptView;
+
+    fn frames(cx: &mut VisualTestContext, count: usize) {
+        for _ in 0..count {
+            std::thread::sleep(Duration::from_millis(16)); // theme-exempt: a test frame
+            cx.update(|window, cx| window.render_frame(cx));
+            cx.run_until_parked();
+        }
+    }
+
+    /// Once a step has folded the page is sent to its end. In the one frame
+    /// before it was drawn there nothing held the row, and a click on the next
+    /// step let it jump by as much as opened (found 2027-01-02).
+    #[gpui_kit::test]
+    fn a_step_clicked_as_the_page_goes_to_its_end_stays_put(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            aurora_theme::init(cx, aurora_theme::Appearance::Dark);
+        });
+        let mut view = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let transcript = cx.new(|cx| TranscriptView::new(window, cx));
+            view = Some(transcript.clone());
+            Root::new(transcript, window, cx)
+        });
+        cx.simulate_resize(size(px(820.), px(860.))); // theme-exempt: a test window
+        let view = view.expect("a view");
+        let step = |n: usize| Item::Tool {
+            id: format!("s{n}"),
+            name: "file_read".into(),
+            summary: String::new(),
+            status: ToolStatus::Done,
+            call: Arc::new(ToolCall {
+                tool: "file_read".into(),
+                args: format!("{{\"path\": \"src/{n}.rs\"}}").into(),
+                args_complete: true,
+                result: Some("line 1\n".into()),
+                ..ToolCall::default()
+            }),
+        };
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                // Enough of them for the chat to scroll.
+                let items = (0..20)
+                    .map(|n| Item::User {
+                        id: format!("u{n}"),
+                        text: "A question".into(),
+                        started_at: Some(1),
+                        ended_at: (n < 19).then_some(2),
+                        pictures: Vec::new(),
+                    })
+                    .collect();
+                view.show(Transcript { chat_id: "test".into(), title: "Test".into(), items }, cx);
+                view.apply(&ChatEvent::TurnStarted { chat_id: "test".into(), turn_id: "t".into(), started_at: 1 }, cx);
+                for n in 0..6 {
+                    view.apply(&ChatEvent::ItemUpsert { chat_id: "test".into(), item: step(n) }, cx);
+                }
+            })
+        });
+        frames(cx, 60);
+        let head = cx.debug_bounds("card-head-tools-s0").expect("the card's title").center();
+        cx.simulate_click(head, Modifiers::default());
+        frames(cx, 60);
+
+        // Held by a click, as it is while a step folds; then sent to the end, and
+        // clicked before the next frame.
+        cx.update(|_, cx| view.update(cx, |view, _| view.freeze()));
+        frames(cx, 5);
+        let before = cx.debug_bounds("step-s3").expect("a step in view");
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.follow_end();
+                view.toggle_step("s3", Some("tools-s0"), 1.0, cx);
+            })
+        });
+        for frame in 0..10 {
+            frames(cx, 1);
+            assert_eq!(cx.debug_bounds("step-s3"), Some(before), "frame {frame}");
+        }
+    }
+}

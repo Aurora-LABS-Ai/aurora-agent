@@ -164,6 +164,8 @@ enum Page {
         input: Entity<ui::InputState>,
         _subscription: Subscription,
     },
+    /// By name, so its live picture can be ended when it leaves.
+    Phone(Entity<phone::Phone>),
     Mounted(AnyView),
 }
 
@@ -540,10 +542,20 @@ impl Dock {
         self.terminal.as_ref()?.read(cx).last_lines(id, lines)
     }
 
+    /// What the page was doing for as long as it is looked at ends before the
+    /// page goes: a view that was drawn can stay alive in the window for a
+    /// frame or two after the panel let go of it.
+    fn leave_page(&mut self, cx: &mut Context<Self>) {
+        if let Some(Page::Phone(phone)) = self.page.current() {
+            phone.update(cx, |phone, cx| phone.leave(cx));
+        }
+    }
+
     fn release(&mut self, cx: &mut Context<Self>) {
         if let Some(term) = &self.terminal {
             term.update(cx, |t, _| t.suspend());
         }
+        self.leave_page(cx);
         self.page = Mount::empty();
         self.strip = ScrollHandle::new();
         self.addresses.stop();
@@ -789,6 +801,9 @@ impl Dock {
             self.release(cx);
             return;
         };
+        if !self.page.holds(active) {
+            self.leave_page(cx);
+        }
         let Some((index, (_, tab))) = self
             .layout
             .visible()
@@ -939,10 +954,7 @@ impl Dock {
             } else if let (Kind::Chat, Some(body)) = (tab.kind, &registry.chat_body) {
                 Page::Mounted(body(tab, window, cx))
             } else if let (Kind::Phone, Some(hooks)) = (tab.kind, &registry.phone) {
-                Page::Mounted(
-                    cx.new(|cx| phone::Phone::new(host.clone(), hooks.clone(), window, cx))
-                        .into(),
-                )
+                Page::Phone(cx.new(|cx| phone::Phone::new(host.clone(), hooks.clone(), window, cx)))
             } else {
                 Page::Mounted(registry.factories[&tab.kind](
                     tab,
@@ -986,6 +998,7 @@ impl Render for Dock {
             .size_full()
             .into_any_element(),
             Some(Page::Mounted(view)) => view.clone().into_any_element(),
+            Some(Page::Phone(view)) => view.clone().into_any_element(),
             Some(Page::Agents(view)) => view.clone().into_any_element(),
             Some(Page::Review(view, _)) => view.clone().into_any_element(),
             Some(Page::Files(view)) => view.clone().into_any_element(),

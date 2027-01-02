@@ -12,6 +12,14 @@ exclude = ["crates/quantum-speech"]
 # `cargo build` and `cargo run` without a name mean the window.
 default-members = ["app"]
 
+# The interface library, named once so that every part is built on the same drawing
+# engine. `gpui-fast` is Longbridge's GPUI, which keeps what did not change from one
+# frame to the next; without it the Kit builds on the official GPUI 0.3.0 (its
+# `gpui-pre`). The rest of the list is the Kit's own default. To go back: put
+# "gpui-pre" where "gpui-fast" stands, here and at `gpui-webview` in app/Cargo.toml.
+[workspace.dependencies]
+gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-fast", "component", "assets", "x11", "web-threads"] }
+
 [profile.dev]
 debug = "line-tables-only"
 

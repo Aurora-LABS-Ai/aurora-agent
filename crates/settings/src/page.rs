@@ -395,7 +395,7 @@ impl SettingsPage {
             PageId::Tools => self.tools.update(cx, |p, cx| p.blocks(cx)),
             PageId::Diagnostics => self.diagnostics.update(cx, |p, cx| p.blocks(cx)),
             PageId::Lights => self.lights.update(cx, |p, cx| p.blocks(cx)),
-            PageId::Profile => self.profile.update(cx, |p, cx| p.blocks(cx)),
+            // About and Profile draw themselves: neither is rows.
             _ => Vec::new(),
         }
     }
@@ -552,6 +552,11 @@ impl SettingsPage {
         if page != PageId::Look {
             out.extend(self.reading(cx));
         }
+        // A board of figures and charts, not rows.
+        if page == PageId::Profile {
+            out.push(self.profile.update(cx, |profile, cx| profile.view(cx)));
+            return out;
+        }
         let tab = self.tab(page);
         if page == PageId::Look {
             out.extend(self.look_problem(cx));
@@ -669,6 +674,7 @@ impl Render for SettingsPage {
                 .update(cx, |look, cx| look.reset_all(cx).into_any_element())
         });
 
+        let board = !searching && self.page == PageId::Profile;
         let nav = self.nav(searching, cx);
         let band = self.band(searching, cx);
         let tab_row = self.tab_row(searching, cx);
@@ -761,7 +767,12 @@ impl Render for SettingsPage {
                                     .flex()
                                     .flex_col()
                                     .w_full()
-                                    .max_w(theme::COLUMN_WIDTH)
+                                    // Profile's board takes the room rows would waste.
+                                    .max_w(if board {
+                                        theme::BOARD_WIDTH
+                                    } else {
+                                        theme::COLUMN_WIDTH
+                                    })
                                     .gap(t.space.s6)
                                     .children(content),
                             ),

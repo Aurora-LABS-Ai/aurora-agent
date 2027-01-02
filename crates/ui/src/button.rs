@@ -11,6 +11,8 @@ use gpui_kit::*;
 
 use crate::{chevron, icon, Name};
 
+/// Every button in the program has one of these looks. The list is closed: a new
+/// one needs Alvan's yes (`theme/tests/literals.rs` holds it).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ButtonKind {
     /// The one main action of an area, filled with the accent.

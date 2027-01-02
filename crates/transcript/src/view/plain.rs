@@ -405,21 +405,23 @@ impl TranscriptView {
         cx: &App,
     ) -> Vec<(String, AnyElement)> {
         let t = theme::get(cx);
-        if !at_work || !self.options.smooth_tools || t.reduce_motion {
-            return rows;
-        }
+        let arrives = at_work && self.options.smooth_tools && !t.reduce_motion;
         // Taller than a closed step is, so the room is never cut.
         let room = t.control.lg.height * 2.0;
         let slide = t.space.s2;
         let now = self.now_ms;
         rows.into_iter()
             .map(|(id, element)| {
-                let new = calls
-                    .iter()
-                    .find(|call| call.id == id)
-                    .is_some_and(|call| is_arriving(call.started_ms, true, now));
+                let new = arrives
+                    && calls
+                        .iter()
+                        .find(|call| call.id == id)
+                        .is_some_and(|call| is_arriving(call.started_ms, true, now));
+                // Under one name from first to last, or the tick inside starts
+                // its fade over when the row has arrived.
+                let name = SharedString::from(format!("grow:{id}"));
                 if !new {
-                    return (id, element);
+                    return (id, div().id(name).relative().child(element).into_any_element());
                 }
                 let element = div()
                     .debug_selector({
@@ -429,7 +431,7 @@ impl TranscriptView {
                     .relative()
                     .child(element)
                     .with_animation(
-                        SharedString::from(format!("grow:{id}")),
+                        name,
                         Animation::new(theme::motion::GLIDE)
                             .with_easing(|t| theme::motion::ENTER.at(t)),
                         move |this, t| {

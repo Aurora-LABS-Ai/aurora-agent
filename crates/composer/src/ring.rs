@@ -587,7 +587,7 @@ impl Render for ContextRing {
 #[cfg(test)]
 mod tests {
     use super::{count_time, counted};
-    use aurora_theme::{self as theme, Role, TextRole as _};
+    use aurora_theme as theme;
 
     #[test]
     fn the_number_runs_from_the_old_value_to_the_new_one() {

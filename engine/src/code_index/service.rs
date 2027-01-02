@@ -198,6 +198,13 @@ impl CodeIndexService {
         Ok(index)
     }
 
+    /// Whether an index was ever written for this project, in either layout and
+    /// readable or not.
+    fn has_saved(&self, workspace: &Path) -> Result<bool> {
+        Ok(self.cache_path(workspace)?.exists()
+            || self.project_dir(workspace)?.join("code-index.json").exists())
+    }
+
     /// Whether the user left the code index on for this project.
     ///
     /// Read from the project's small `settings.json` before anything walks the
@@ -381,14 +388,17 @@ impl CodeIndexService {
                 // exactly the moment someone needs to know whether the cache
                 // was written by an older format, belongs elsewhere, or could
                 // not be read at all. Rebuilding is still the answer; the log
-                // is what makes it an explanation instead of a guess.
-                crate::logging::log_warn(
-                    "code_index",
-                    &format!(
-                        "saved index for {} cannot be used, a build will replace it: {error:#}",
-                        workspace.display()
-                    ),
-                );
+                // is what makes it an explanation instead of a guess. A project
+                // that was never indexed has nothing to explain.
+                if self.has_saved(workspace)? {
+                    crate::logging::log_warn(
+                        "code_index",
+                        &format!(
+                            "saved index for {} cannot be used, a build will replace it: {error:#}",
+                            workspace.display()
+                        ),
+                    );
+                }
                 return Ok(false);
             }
         };
@@ -1064,6 +1074,7 @@ mod tests {
 
         let p = svc.probe(dir.path());
         assert!(!p.ready, "nothing has been built yet");
+        assert!(!svc.has_saved(dir.path()).unwrap(), "so there is no broken index to warn of");
         assert_eq!(p.indexable_files, 2);
         assert!(!p.over_auto_cap);
         assert!(
@@ -1087,6 +1098,7 @@ mod tests {
         // A fresh service is a fresh process: memory is empty, only the cache
         // file survives.
         let next = CodeIndexService::with_cache_root(cache);
+        assert!(next.has_saved(dir.path()).unwrap());
         assert!(next.peek(dir.path()).is_none(), "memory starts empty");
         assert!(next.status(dir.path()).built, "settings can describe the saved index");
         assert!(next.probe(dir.path()).ready, "the cache should be adopted");

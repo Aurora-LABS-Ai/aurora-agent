@@ -156,29 +156,6 @@ impl Composer {
         self.queue.waiting_elements().len()
     }
 
-    /// Put the pills of a message taken back from the queue where its words
-    /// say `@element:N`.
-    pub(crate) fn restore_elements(&mut self, entries: &[Value], window: &mut Window, cx: &mut Context<Self>) {
-        for entry in entries {
-            let Some(index) = entry["index"].as_u64() else { continue };
-            let marker = format!("@element:{index}");
-            let element = entry["element"].clone();
-            let Some(at) = self.input.read(cx).value().find(&marker) else { continue };
-            let number = self.elements.next + 1;
-            let token = InlineToken::new(format!("{PREFIX}{number}"), marker.clone()).with_label(label(&element));
-            let outcome = self
-                .input
-                .update(cx, |input, cx| input.replace_range_with_token(at..at + marker.len(), token, window, cx));
-            match outcome {
-                Ok(()) => {
-                    self.elements.next = number;
-                    self.elements.picks.insert(number, element);
-                }
-                Err(error) => self.warn(&format!("An element could not be put back: {error:?}"), cx),
-            }
-        }
-    }
-
     /// The saved message's pill for each element (`kind: "element"`, as
     /// today's queued message carries them).
     pub(crate) fn element_chips(entries: &[Value]) -> Vec<Value> {

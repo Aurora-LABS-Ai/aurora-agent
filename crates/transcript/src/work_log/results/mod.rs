@@ -4,6 +4,7 @@
 //! as its text.
 
 mod answers;
+mod arriving;
 mod checklist;
 mod command;
 mod edit;
@@ -14,12 +15,17 @@ mod tree;
 mod video;
 mod web;
 
+use std::cell::RefCell;
+use std::ops::Range;
+use std::rc::Rc;
+
 use aurora_theme as theme;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::Value;
 
 use super::model::Call;
+use crate::diff::Heights;
 
 /// The two parts of an opened result.
 pub(crate) struct Shown {
@@ -27,10 +33,23 @@ pub(crate) struct Shown {
     pub body: AnyElement,
 }
 
+/// Where an opened result stands in its scrolling box, for a view that makes
+/// only what is near.
+#[derive(Default)]
+pub(crate) struct Place {
+    /// The heights of the lines drawn before, file by file.
+    pub files: Rc<RefCell<Vec<Heights>>>,
+    /// The part in view, from the top of the result.
+    pub seen: Range<f32>,
+    /// The step's own width.
+    pub width: Pixels,
+}
+
 /// What every view needs to draw with.
 pub(crate) struct Draw<'a> {
     /// The id its selectable texts are made unique with.
     pub id: &'a str,
+    pub place: &'a Place,
     pub cx: &'a App,
 }
 
@@ -118,8 +137,8 @@ pub(crate) fn corner(call: &Call) -> Option<AnyElement> {
 }
 
 /// The view for a call, or its plain text.
-pub(crate) fn show(call: &Call, cx: &App) -> Shown {
-    let draw = Draw { id: &call.id, cx };
+pub(crate) fn show(call: &Call, place: &Place, cx: &App) -> Shown {
+    let draw = Draw { id: &call.id, place, cx };
     let shown = match call.tool.as_str() {
         "shell_execute" | "shell_spawn" | "shell_read_output" => command::show(call, &draw),
         "file_edit" | "file_write" | "file_patch" | "search_replace" | "multi_search_replace" => {

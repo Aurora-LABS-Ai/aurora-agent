@@ -3,6 +3,8 @@
 //! Preferences has it on with a provider's model, or a llama.cpp folder and a
 //! model.
 
+use std::time::Instant;
+
 use aurora_theme as theme;
 use aurora_ui as ui;
 use gpui_kit::component::input::InputContent;
@@ -38,6 +40,25 @@ pub(crate) struct Refine {
     config: Option<Value>,
     phase: Phase,
     count: u64,
+    /// When the words last changed their look, and how strong they were then.
+    words: Option<(Instant, f32)>,
+}
+
+impl Refine {
+    fn is_running(&self) -> bool {
+        matches!(self.phase, Phase::Refining { .. })
+    }
+
+    /// How strong the words in the box are now, and whether that is changing:
+    /// quieter while the model works on them, and new ones come up.
+    pub(crate) fn words(&self, still: bool) -> (f32, bool) {
+        let to = if self.is_running() { theme::opacity::LABEL } else { 1.0 };
+        let Some((since, from)) = self.words.filter(|_| !still) else {
+            return (to, false);
+        };
+        let part = since.elapsed().as_secs_f32() / theme::motion::SLOW.as_secs_f32();
+        (from + (to - from) * theme::motion::OUT.at(part), part < 1.0)
+    }
 }
 
 /// `{"state": {…}}` as the settings page saves it: the command that rewrites,
@@ -98,10 +119,13 @@ impl Composer {
         }
         self.refine.count += 1;
         let request = format!("native-refine-{}-{}", std::process::id(), self.refine.count);
+        let strong = self.refine.words(false).0;
         self.refine.phase = Phase::Refining {
             request: request.clone(),
             asked,
         };
+        self.refine.words = Some((Instant::now(), strong));
+        self.edge_light.update(cx, |light, cx| light.run(true, cx));
         let text = self.text(cx).trim().to_string();
         let chat = self.queue.chat.clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -120,13 +144,15 @@ impl Composer {
                     return;
                 }
                 let same = this.queue.chat == chat && this.text(cx).trim() == asked;
-                this.refine.phase = Phase::Idle;
+                this.refining_ended(cx);
                 match answer {
                     Ok(Value::String(words)) if same && !words.trim().is_empty() => {
                         let before = this.input.read(cx).content();
                         let after = words.trim().to_string();
                         this.set_text(&after, window, cx);
                         this.refine.phase = Phase::Refined { before, after };
+                        // The new words come up from nothing.
+                        this.refine.words = Some((Instant::now(), 0.0));
                     }
                     Ok(_) if same => this.warn("The model returned nothing to apply.", cx),
                     Ok(_) => {}
@@ -139,10 +165,27 @@ impl Composer {
         cx.notify();
     }
 
-    fn cancel_refine(&mut self, cx: &mut Context<Self>) {
-        let Phase::Refining { request, .. } = std::mem::take(&mut self.refine.phase) else {
+    /// The light goes out and the words are as strong as ever.
+    fn refining_ended(&mut self, cx: &mut Context<Self>) {
+        self.refine.words = Some((Instant::now(), self.refine.words(false).0));
+        self.refine.phase = Phase::Idle;
+        self.edge_light.update(cx, |light, cx| light.run(false, cx));
+    }
+
+    /// The words in the box are other ones than were asked about: what comes
+    /// back could not be used, so nothing waits for it.
+    pub(crate) fn refine_follows_words(&mut self, cx: &mut Context<Self>) {
+        if matches!(&self.refine.phase, Phase::Refining { asked, .. } if self.text(cx).trim() != asked) {
+            self.cancel_refine(cx);
+        }
+    }
+
+    pub(crate) fn cancel_refine(&mut self, cx: &mut Context<Self>) {
+        let Phase::Refining { request, .. } = &self.refine.phase else {
             return;
         };
+        let request = request.clone();
+        self.refining_ended(cx);
         if let Some(host) = self.queue.host() {
             cx.spawn(async move |_, _| {
                 // Nothing to tell: the answer is no longer wanted either way.

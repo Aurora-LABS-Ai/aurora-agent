@@ -28,7 +28,7 @@ fn press(cx: &mut VisualTestContext, name: &'static str) {
 fn small_window(cx: &mut VisualTestContext, shell: &Entity<Shell>) -> VisualTestContext {
     until(cx, "the small window", |cx| shell.read_with(cx, |s, _| s.side_chats.small().is_some()));
     let window = shell.read_with(cx, |s, _| s.side_chats.mini.borrow().as_ref().expect("open").window);
-    let mut small = VisualTestContext::from_window(window, cx);
+    let small = VisualTestContext::from_window(window, cx);
     // Room for all of it: a test's window does not follow its content.
     small.simulate_resize(size(theme::MINI_WIDTH, theme::MINI_WIDTH * 2.));
     until(cx, "the chat read", |cx| {

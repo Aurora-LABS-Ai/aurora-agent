@@ -35,7 +35,8 @@ use gpui_kit::base::{set_reduce_motion_preference, ReduceMotionPreference, Root,
 use gpui_kit::component::highlighter::HighlightTheme;
 use gpui_kit::component::{Theme as KitTheme, ThemeMode};
 use gpui_kit::{
-    px, rgb, App, BoxShadow, Context, Div, Empty, FontFeatures, FontWeight, Global, Hsla,
+    px, rgb, App, BoxShadow, Context, Div, Empty, FontFeatureTag, FontFeatures, FontWeight,
+    Global, Hsla,
     IntoElement, Pixels, Render, Rgba, SharedString, Stateful, Styled as _,
     Window,
     WindowAppearance,
@@ -1333,7 +1334,7 @@ pub fn font_label(name: &str) -> &str {
 /// only `liga`, `clig` and `calt` to DirectWrite, and a listed set replaces
 /// DirectWrite's own, so without this nothing is kerned.
 pub fn font_features() -> FontFeatures {
-    FontFeatures(std::sync::Arc::new(vec![("kern".to_string(), 1)]))
+    FontFeatures::new([(FontFeatureTag::expect_valid(*b"kern"), 1)])
 }
 
 /// Puts [`font_features`] on every window's root, which all of its text
@@ -1606,6 +1607,15 @@ pub const TOOLTIP_LABEL_WIDTH: Pixels = px(76.0);
 pub const COLUMN_WIDTH: Pixels = px(768.0);
 /// The Images and Library pages: heading, tabs, days and pictures share it.
 pub const WALL_WIDTH: Pixels = px(1080.0);
+/// Settings → Profile: a board of figures and charts, wider than a column of rows.
+pub const BOARD_WIDTH: Pixels = px(1320.0);
+/// The narrowest a figure's tile and one of the board's panels get; below it
+/// they go onto the next line.
+pub const TILE_MIN_WIDTH: Pixels = px(184.0);
+pub const PANEL_MIN_WIDTH: Pixels = px(300.0);
+/// The small trend line in a tile, and the board's main chart.
+pub const SPARK_HEIGHT: Pixels = px(40.0);
+pub const CHART_HEIGHT: Pixels = px(248.0);
 /// The Images page's message box (`.agw-imgbox`).
 pub const IMAGE_BOX_WIDTH: Pixels = px(760.0);
 /// The picture waiting to be edited in that box.
@@ -1863,6 +1873,9 @@ pub mod motion {
     /// long from the start of one to the start of the next: mostly rest.
     pub const LIGHT: Duration = Duration::from_millis(3200);
     pub const LIGHT_EVERY: Duration = Duration::from_secs(10);
+    /// Once round the message box: the light on its edge while a prompt is
+    /// refined.
+    pub const ROUND: Duration = Duration::from_millis(2200);
 
     /// A CSS `cubic-bezier(x1, y1, x2, y2)`.
     #[derive(Clone, Copy, Debug, PartialEq)]

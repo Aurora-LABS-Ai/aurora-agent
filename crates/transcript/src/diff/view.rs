@@ -1,13 +1,15 @@
 //! The drawing: the file's name with its counts, then numbered lines, added and
 //! removed ones on a tinted row. Long lines wrap; text is selectable.
 
+use std::ops::Range;
 use std::rc::Rc;
 
 use aurora_theme::{self as theme, Role, TextRole as _};
-use gpui_kit::base::SelectableText;
+use gpui_kit::base::{SelectableText, TextSelection};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::near::{Near, Piece};
 use super::{FileDiff, Kind, Line, Spans, Token};
 
 /// `DiffView::new("review", diff.clone())`
@@ -16,7 +18,10 @@ pub struct DiffView {
     id: SharedString,
     file: Rc<FileDiff>,
     title: bool,
+    /// The first line drawn.
+    from: usize,
     limit: usize,
+    near: Option<Near>,
 }
 
 impl DiffView {
@@ -26,7 +31,9 @@ impl DiffView {
             id: id.into(),
             file,
             title: true,
+            from: 0,
             limit: usize::MAX,
+            near: None,
         }
     }
 
@@ -41,14 +48,26 @@ impl DiffView {
         self.limit = lines;
         self
     }
+
+    /// Draw these lines, and of them only what is near the view.
+    pub(crate) fn part(mut self, lines: Range<usize>, near: Near) -> Self {
+        self.from = lines.start;
+        self.limit = lines.len();
+        self.near = Some(near);
+        self
+    }
 }
 
 impl RenderOnce for DiffView {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // A line that is not made cannot be copied: selected words keep all.
+        let near = self.near.filter(|_| !TextSelection::has_selection(window, cx));
         let t = theme::get(cx);
         let (color, space) = (t.color, t.space);
         let file = &self.file;
-        let shown = file.rows.len().min(self.limit);
+        let above = self.from.min(file.rows.len());
+        let part = above..file.rows.len().min(above.saturating_add(self.limit));
+        let below = file.rows.len() - part.end;
         let title = self.title.then(|| {
             div()
                 .flex()
@@ -67,11 +86,30 @@ impl RenderOnce for DiffView {
                 }))
         });
         let id = self.id;
-        let rows: Vec<AnyElement> = file.rows[..shown]
+        let pieces = match &near {
+            Some(near) => near.pieces(part),
+            None => part.map(Piece::Row).collect(),
+        };
+        let drawn = pieces
             .iter()
-            .enumerate()
-            .map(|(number, row)| line(row, file.colors.get(number), &id, number, cx))
+            .map(|piece| match piece {
+                Piece::Row(number) => Some(*number),
+                Piece::Room(_) => None,
+            })
             .collect();
+        let rows = div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .children(pieces.into_iter().map(|piece| match piece {
+                Piece::Row(number) => line(&file.rows[number], file.colors.get(number), &id, number, cx),
+                Piece::Room(height) => div().flex_none().h(px(height)).into_any_element(),
+            }))
+            .map(|this| match near {
+                Some(near) => this.on_children_prepainted(near.listen(drawn)),
+                None => this,
+            });
         let t = theme::get(cx);
         let note = |text: String, cx: &App| {
             div()
@@ -89,11 +127,10 @@ impl RenderOnce for DiffView {
             .line_height(relative(theme::LINE_BODY))
             .text_color(t.color.text_muted)
             .children(title)
-            .children(rows)
+            .when(above > 0, |this| this.child(note(format!("{above} earlier lines hidden"), cx)))
+            .child(rows)
             .when(file.rows.is_empty(), |this| this.child(note("No content changes".into(), cx)))
-            .when(shown < file.rows.len(), |this| {
-                this.child(note(format!("{} more lines", file.rows.len() - shown), cx))
-            })
+            .when(below > 0, |this| this.child(note(format!("{below} more lines"), cx)))
     }
 }
 

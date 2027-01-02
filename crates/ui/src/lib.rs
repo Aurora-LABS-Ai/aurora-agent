@@ -12,6 +12,7 @@ mod button;
 mod check;
 mod dialog;
 mod drag;
+mod edge;
 mod field;
 mod file_icons;
 pub use file_icons::{
@@ -66,6 +67,7 @@ pub use dots::dots;
 pub use pill::{element_tooltip, pill, pill_with, tag_colors};
 pub use picture::{picture_backdrop, picture_frame, show_picture};
 pub use drag::{DragPaths, DragPreview};
+pub use edge::{drag_edge, CardSide};
 pub use field::{
     field, number, password, search, text_area, Field, InputEvent, InputState, TextareaState,
 };

@@ -7,7 +7,6 @@ use std::sync::{Arc, Mutex};
 
 use aurora_composer::{Attached, Composer, ComposerEvent};
 use aurora_host::{FakeHost, Host};
-use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use serde_json::{json, Value};
 
@@ -98,7 +97,7 @@ fn aurora_chat_takes_no_elements(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_queued_message_keeps_its_elements_and_takes_them_back(cx: &mut TestAppContext) {
+fn a_queued_message_keeps_its_elements_when_it_is_changed(cx: &mut TestAppContext) {
     let (composer, _sent, cx) = open(cx);
     let host = Arc::new(FakeHost::new());
     let waiting = Arc::new(Mutex::new(None::<String>));
@@ -136,13 +135,11 @@ fn a_queued_message_keeps_its_elements_and_takes_them_back(cx: &mut TestAppConte
         assert_eq!(asked[1]["chips"][0], json!({ "kind": "element", "title": "<button> Two", "value": "#two", "path": "2" }));
     }
 
-    // The pencil: both back in the box, as pills that send their elements.
-    cx.update(|window, cx| {
-        window.render_frame(cx);
-        window.click("queued-edit", cx);
-    });
+    // Changed in its line: both elements go with the new words.
+    cx.update(|_, cx| composer.update(cx, |c, cx| c.hold_waiting(cx)));
     cx.run_until_parked();
-    keys(cx, "enter");
+    cx.update(|_, cx| composer.update(cx, |c, cx| c.send_waiting(Some("@element:1 and @element:2, please".into()), cx)));
+    cx.run_until_parked();
     let asked = asked.lock().unwrap();
     assert_eq!(asked[2]["context"]["pickedElements"].as_array().map(Vec::len), Some(2));
 }

@@ -3,7 +3,7 @@
 
 use aurora_engine_link::{Attachments, EngineLink};
 use aurora_host::Host as _;
-use aurora_transcript::{Chip, TranscriptView};
+use aurora_transcript::TranscriptView;
 use gpui_kit::{App, Context, Entity};
 
 use crate::{
@@ -23,13 +23,7 @@ pub(crate) fn show_at_once(
     attached: &Attachments,
     cx: &mut App,
 ) {
-    let pills = attached.pills_at_once().into_iter().map(|pill| Chip {
-        kind: pill.kind,
-        title: pill.title,
-        marker: pill.marker,
-        hint: pill.hint,
-    });
-    let (pills, pictures) = (pills.collect(), attached.pictures_at_once());
+    let (pills, pictures) = (crate::waiting::pills(attached), attached.pictures_at_once());
     transcript.update(cx, |view, cx| view.ask(chat, text.to_string(), pictures, pills, cx));
 }
 

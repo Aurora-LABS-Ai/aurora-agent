@@ -1,4 +1,4 @@
-//! Folders in the index: the tree with its ticks, and Save and rebuild.
+//! Folders in the index: the tree with its ticks, and Save and index again.
 
 use super::*;
 use aurora_theme::TextRole as _;
@@ -28,7 +28,7 @@ impl CodeIndex {
         if list.total_files == 0 && self.draft.is_empty() {
             return block.row(
                 setting("Folders").hint(
-                    "Build the index first, then choose folders.",
+                    "Index this project first, then choose folders.",
                 ),
                 cx,
             );
@@ -109,7 +109,7 @@ impl CodeIndex {
         });
         let settings = snapshot.settings.clone();
         let draft = self.draft.clone();
-        let save = ui::button("folders-save", "Save and rebuild", ui::ButtonKind::Primary, cx)
+        let save = ui::button("folders-save", "Save and index again", ui::ButtonKind::Primary, cx)
             .disabled(disabled || !dirty)
             .on_click(move |_, _, cx| {
                 let mut settings = settings.clone();

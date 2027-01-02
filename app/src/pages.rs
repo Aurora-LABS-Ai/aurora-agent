@@ -43,6 +43,10 @@ impl Shell {
         let left = std::mem::replace(&mut self.page, page);
         if left != page {
             self.take_in_changes(left, cx);
+            // Settings can index the project or switch its index off.
+            if let Some(index) = self.code_index.as_ref().filter(|_| left == Page::Settings) {
+                index.update(cx, |index, cx| index.look_again(cx));
+            }
         }
         // The web page is a native view: it must be hidden, not just left out.
         self.show_web_page(self.web_shown && page == Page::Home, cx);
@@ -68,8 +72,9 @@ impl Shell {
         }
     }
 
-    /// The host of the three pages that save. `None` while the engine starts.
-    fn page_host(&mut self) -> Option<Arc<dyn Host>> {
+    /// The host of the three pages that save, and of the header's index button.
+    /// `None` while the engine starts.
+    pub fn page_host(&mut self) -> Option<Arc<dyn Host>> {
         if matches!(self.engine, Engine::Sample) {
             return Some(Arc::new(FakeHost::new()));
         }

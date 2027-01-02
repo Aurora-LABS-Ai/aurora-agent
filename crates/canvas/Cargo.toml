@@ -5,7 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
-gpui-kit = { version = "=1.1.0", features = ["syntect"] }
+gpui-kit = { workspace = true, features = ["syntect"] }
 aurora-theme = { path = "../theme" }
 aurora-ui = { path = "../ui" }
 aurora-host = { path = "../host" }
@@ -15,4 +15,4 @@ serde_json = { version = "1", features = ["preserve_order"] }
 
 [dev-dependencies]
 aurora-ui = { path = "../ui" }
-gpui-kit = { version = "=1.1.0", features = ["syntect", "test-support"] }
+gpui-kit = { workspace = true, features = ["syntect", "test-support"] }

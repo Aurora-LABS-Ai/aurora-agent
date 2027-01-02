@@ -55,6 +55,9 @@ mod project_pins;
 mod rail;
 mod reach;
 mod sample;
+mod selected;
+#[cfg(test)]
+mod selected_tests;
 mod send;
 mod session;
 mod sharp;
@@ -67,6 +70,7 @@ mod sidebar;
 mod sliding;
 mod titlebar;
 mod view;
+mod waiting;
 mod wake;
 mod web_cycles;
 mod web_panel;

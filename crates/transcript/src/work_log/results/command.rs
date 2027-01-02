@@ -6,7 +6,7 @@ use aurora_theme as theme;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{json, string, tail, Draw, Shown};
+use super::{arriving, json, string, tail, Draw, Shown};
 use crate::ansi;
 use crate::copy::Copy;
 use crate::work_log::header::argument;
@@ -30,6 +30,8 @@ fn parse(call: &Call) -> Command {
     };
     let command = field("command")
         .or_else(|| argument(&call.args, "command"))
+        // As far as it has been written.
+        .or_else(|| string(&arriving::so_far(&call.args)?, "command").map(str::to_string))
         .unwrap_or_default();
     // What it printed: the result's once there is one, the live stream before.
     let output = match &result {

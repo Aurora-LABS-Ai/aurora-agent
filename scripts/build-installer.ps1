@@ -5,6 +5,8 @@
 #   .\build-installer -BuildFolder D:\out  build output somewhere else (a fast disk)
 #   .\build-installer -Stay                wait for Enter at the end (in a window of its own)
 #
+# Or double-click build-installer.cmd: its window then waits for Enter by itself.
+#
 # The first time compiles everything and takes long; after that only what changed.
 # The installer is written to dist\. The build folder can also be named once for good,
 # in a file `.build-folder` beside this repository's README. When the build fails, all
@@ -27,6 +29,21 @@ function Find-Tool([string]$Name, [string[]]$Places, [string]$Where) {
     if ($found) { return $found.Source }
     foreach ($place in $Places) { if (Test-Path -LiteralPath $place) { return $place } }
     throw "$Name was not found. Install it from $Where and run this again."
+}
+
+# Whether build-installer.cmd was double-clicked. Its window would close with the
+# last line unread.
+function Test-DoubleClicked {
+    try {
+        $me = Get-CimInstance Win32_Process -Filter "ProcessId = $PID" -ErrorAction Stop
+        $shell = Get-CimInstance Win32_Process -Filter "ProcessId = $($me.ParentProcessId)" -ErrorAction Stop
+        $above = Get-CimInstance Win32_Process -Filter "ProcessId = $($shell.ParentProcessId)" -ErrorAction Stop
+        return $shell.Name -eq 'cmd.exe' -and $above.Name -eq 'explorer.exe'
+    }
+    catch {
+        Write-Host "What started this build could not be read ($($_.Exception.Message)): the window will not wait at the end." -ForegroundColor Yellow
+        return $false
+    }
 }
 
 function Build-Installer {
@@ -96,6 +113,7 @@ function Build-Installer {
 }
 
 $ended = 0
+$waits = $Stay -or (Test-DoubleClicked)
 $null = New-Item -ItemType Directory -Force "$root\dist"
 Remove-Item -LiteralPath "$root\dist\last-build.txt" -ErrorAction SilentlyContinue
 try { Build-Installer }
@@ -106,5 +124,5 @@ catch {
 }
 # For whoever waits for this build without seeing it.
 Set-Content -LiteralPath "$root\dist\last-build.txt" -Value ('{0} after {1:mm\:ss}' -f $(if ($ended) { 'failed' } else { 'done' }), $clock.Elapsed)
-if ($Stay) { Write-Host ''; $null = Read-Host 'Press Enter to close this window' }
+if ($waits) { Write-Host ''; $null = Read-Host 'Press Enter to close this window' }
 exit $ended

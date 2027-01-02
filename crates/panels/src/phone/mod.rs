@@ -147,6 +147,8 @@ pub struct Phone {
     _listen: Vec<Task<()>>,
     ticking: Option<Task<()>>,
     read: Option<Task<()>>,
+    /// The tab has left the panel: nothing is watched again.
+    left: bool,
 }
 
 /// A finger must never stay down on the phone when the tab goes away.
@@ -212,6 +214,7 @@ impl Phone {
             _listen: listen,
             ticking: None,
             read: None,
+            left: false,
         };
         cx.on_release(|this, cx| this.unwatch(cx)).detach();
         this.read_skin(cx);
@@ -296,8 +299,20 @@ impl Phone {
             .find(|p| p.serial == serial && !self.asked.contains_key(&p.avd_name))
     }
 
+    /// The tab leaves the panel: the stream ends now. The window can keep a
+    /// view it drew for a frame or two after the panel let go of it, so the
+    /// end is not left to the view being dropped.
+    pub(crate) fn leave(&mut self, cx: &mut App) {
+        self.left = true;
+        self.watching = None;
+        self.unwatch(cx);
+    }
+
     /// Watch whichever phone is on screen, and count the seconds of any start.
     fn follow(&mut self, cx: &mut Context<Self>) {
+        if self.left {
+            return;
+        }
         let serial = self.shown().map(|p| p.serial.clone());
         if serial != self.watching {
             // The stream is asked for again when the tab next draws, at the

@@ -151,7 +151,7 @@ impl CodeIndex {
     fn storage_line(&self, row: &StoredIndex, cx: &mut Context<Agent>) -> Div {
         let t = theme::get(cx).clone();
         let mut detail = if row.building {
-            "Building…".to_string()
+            "Indexing…".to_string()
         } else if row.bytes > 0 {
             let updated = row.updated_at.map(|at| format!(" · {}", when(at))).unwrap_or_default();
             format!("{}{updated}", size(row.bytes))
@@ -177,7 +177,7 @@ impl CodeIndex {
                 cx,
                 ui::Confirm {
                     title: format!("Delete the index of {name}?").into(),
-                    message: "Your files and chats stay. The index is built again when it is needed.".into(),
+                    message: "Your files and chats stay. The project is indexed again when it is needed.".into(),
                     action: "Delete index".into(),
                     destructive: true,
                 },

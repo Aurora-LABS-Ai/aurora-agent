@@ -343,6 +343,7 @@ fn a_report_waits_for_its_chat_to_be_open_and_free(cx: &mut TestAppContext) {
     assert_eq!(saved(&link, &second, "beside"), 0);
     shell.read_with(cx, |s, _| assert_eq!(s.selected.as_ref(), Some(&second), "the middle stays"));
     until(cx, "that reply ending", |cx| shell.read_with(cx, |s, _| !s.running.contains_key(&first)));
+    crate::side_chat::tests::the_message_box_keeps_the_middle(cx, &shell);
 
     // A background command that ends after the reply, in the chat beside:
     // asked for, unsaid (within five minutes) and refused.

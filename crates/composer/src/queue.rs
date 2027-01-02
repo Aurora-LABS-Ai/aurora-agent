@@ -1,20 +1,21 @@
 //! Words sent while a reply runs. The engine holds them and the model reads
-//! them at its next tool result; until then a card above the box shows them,
-//! with today's pencil (back into the box) and ×. A reply that ends first
-//! leaves the card, and its message goes out as the next one.
+//! them at its next tool result. They are not drawn here: the chat shows them
+//! at once, as the last line of the work (Alvan's pick 3 of
+//! `aurora-mid-turn-message-designs.html`, 2027-01-02), and the window carries
+//! what the person does with that line back to [`Composer::hold_waiting`],
+//! [`Composer::send_waiting`] and [`Composer::drop_waiting`].
+//!
+//! While the line is being changed the message is held: it is taken out of the
+//! engine, so the model never reads half of it. A reply that ends first sends
+//! what waited as the next message, and a held one once it is let go.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use aurora_host::Host;
-use aurora_theme::{self as theme, Role, TextRole as _};
-use aurora_ui as ui;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
-use gpui_kit::{
-    div, Animation, AnimationExt as _, Context, Image, ImageFormat, InteractiveElement as _,
-    IntoElement, ParentElement as _, Styled as _, Task, Window,
-};
+use gpui_kit::{Context, Image, ImageFormat, Task, Window};
 use serde_json::{json, Value};
 
 use crate::{Attached, Composer, ComposerEvent};
@@ -23,24 +24,33 @@ use crate::{Attached, Composer, ComposerEvent};
 pub struct Queue {
     host: Option<Arc<dyn Host>>,
     pub(crate) chat: Option<String>,
-    /// What waits, per chat: the words and how many pictures.
-    cards: HashMap<String, (String, usize)>,
+    /// What waits, per chat.
+    cards: HashMap<String, Card>,
     /// What the waiting message's `/` pills attach, for when it has to go out
     /// as the next message instead.
     attached: HashMap<String, Attached>,
     pub(crate) error: Option<String>,
     events: Option<Task<()>>,
-    /// The card that was just taken, drawn once more while it fades.
-    leaving: Option<(String, Shown)>,
-    retiring: Option<Task<()>>,
 }
 
-/// What a card says.
-#[derive(Clone)]
-struct Shown {
+#[derive(Clone, Default)]
+struct Card {
     text: String,
-    pictures: usize,
-    pills: Vec<String>,
+    pictures: Vec<Vec<u8>>,
+    /// Taken out of the engine while the person changes it.
+    held: bool,
+    /// How many of its messages are shown already and on their way to the engine.
+    going: usize,
+}
+
+/// The message that waits in a chat, for whoever draws it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Waiting {
+    pub text: String,
+    /// Its pills and pictures.
+    pub attached: Attached,
+    /// The person is changing it: the model does not get it meanwhile.
+    pub held: bool,
 }
 
 impl Queue {
@@ -63,40 +73,21 @@ impl Queue {
             .map_or(&[], Vec::as_slice)
     }
 
-    fn card(&self) -> Option<&(String, usize)> {
-        self.cards.get(self.chat.as_ref()?)
-    }
-
-    fn shown(&self, chat: &str) -> Option<Shown> {
-        let (text, pictures) = self.cards.get(chat)?.clone();
-        let pills = self
-            .attached
-            .get(chat)
-            .into_iter()
-            .flat_map(|a| &a.chips)
-            .filter_map(|chip| chip["title"].as_str().map(str::to_string))
-            .collect();
-        Some(Shown { text, pictures, pills })
-    }
-
     fn drop_card(&mut self, chat: &str) {
-        if self.chat.as_deref() == Some(chat) {
-            if let Some(shown) = self.shown(chat) {
-                self.leaving = Some((chat.to_string(), shown));
-                self.retiring = None;
-            }
-        }
         self.cards.remove(chat);
         self.attached.remove(chat);
     }
 
+    /// What the engine says waits. It knows nothing of a message that is held,
+    /// or still on its way there.
     fn put(&mut self, chat: &str, waiting: &Value) {
+        if self.cards.get(chat).is_some_and(|card| card.held || card.going > 0) {
+            return;
+        }
         match waiting["text"].as_str() {
             Some(text) => {
-                let pictures = waiting["pictures"].as_array().map_or(0, Vec::len);
-                self.cards.insert(chat.to_string(), (text.to_string(), pictures));
-                self.leaving = None;
-                self.retiring = None;
+                let card = Card { text: text.to_string(), pictures: pictures_of(waiting), ..Card::default() };
+                self.cards.insert(chat.to_string(), card);
             }
             // It went in already, or was taken back.
             None => self.drop_card(chat),
@@ -155,6 +146,23 @@ fn pictures_of(waiting: &Value) -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// Two messages that wait are one, as the engine joins them.
+fn joined(first: &str, second: &str) -> String {
+    match (first.is_empty(), second.is_empty()) {
+        (true, _) => second.to_string(),
+        (_, true) => first.to_string(),
+        _ => format!("{first}\n{second}"),
+    }
+}
+
+/// What the engine link's `native_enqueue` takes.
+fn to_engine(chat: &str, text: &str, pictures: &[Vec<u8>], attached: &Attached, workspace: Option<String>) -> Value {
+    let pictures: Vec<String> = pictures.iter().map(|file| STANDARD.encode(file)).collect();
+    json!({ "threadId": chat, "text": text, "pictures": pictures,
+        "skillKeys": attached.skill_keys, "ruleFiles": attached.rule_files,
+        "chips": attached.chips, "context": attached.context, "workspace": workspace })
+}
+
 impl Composer {
     /// Let a message be sent while a reply runs. Needs the chat's id from
     /// [`Composer::set_chat`]; the engine link answers the commands.
@@ -175,6 +183,22 @@ impl Composer {
         cx.notify();
     }
 
+    /// The open chat, and what waits in it. Told by [`ComposerEvent::Waiting`].
+    pub fn waiting(&self) -> Option<(String, Option<Waiting>)> {
+        let chat = self.queue.chat.clone()?;
+        let waiting = self.queue.cards.get(&chat).map(|card| {
+            let mut attached = self.queue.attached.get(&chat).cloned().unwrap_or_default();
+            attached.pictures = card.pictures.clone();
+            Waiting { text: card.text.clone(), attached, held: card.held }
+        });
+        Some((chat, waiting))
+    }
+
+    fn tell_waiting(&mut self, cx: &mut Context<Self>) {
+        cx.emit(ComposerEvent::Waiting);
+        cx.notify();
+    }
+
     /// Ask the engine what still waits for the open chat.
     pub(crate) fn refresh_queued(&mut self, cx: &mut Context<Self>) {
         let (Some(host), Some(chat)) = (self.queue.host.clone(), self.queue.chat.clone()) else { return };
@@ -184,7 +208,7 @@ impl Composer {
             let _ = this.update(cx, |this, cx| {
                 if let Ok(waiting) = answer {
                     this.queue.put(&chat, &waiting);
-                    cx.notify();
+                    this.tell_waiting(cx);
                 }
             });
         })
@@ -211,35 +235,61 @@ impl Composer {
         let box_before = self.input.read(cx).value().to_string();
         let content_before = self.input.read(cx).content();
         let files: Vec<Vec<u8>> = self.tray.staged.drain(..).map(|i| i.bytes.clone()).collect();
-        let encoded: Vec<String> = files.iter().map(|f| STANDARD.encode(f)).collect();
         self.set_text("", window, cx);
         self.queue.error = None;
+
+        // In the chat now, not once the engine has read everything it needs.
+        let before = (self.queue.cards.get(&chat).cloned(), self.queue.attached.get(&chat).cloned());
+        let args = to_engine(&chat, &text, &files, &attached, workspace);
+        join(self.queue.attached.entry(chat.clone()).or_default(), attached);
+        let card = self.queue.cards.entry(chat.clone()).or_default();
+        card.text = joined(&card.text, &text);
+        card.pictures.extend(files.iter().cloned());
+        if card.held {
+            // It goes with the one that is being changed.
+            return self.tell_waiting(cx);
+        }
+        card.going += 1;
+        self.tell_waiting(cx);
         cx.spawn_in(window, async move |this, cx| {
-            let args = json!({ "threadId": chat, "text": text, "pictures": encoded,
-                "skillKeys": attached.skill_keys, "ruleFiles": attached.rule_files,
-                "chips": attached.chips, "context": attached.context, "workspace": workspace });
             let answer = host.call("native_enqueue", args).await;
             // Fails only once the window is gone.
             let _ = this.update_in(cx, |this, window, cx| {
                 match answer {
-                    Ok(waiting) => {
-                        join(this.queue.attached.entry(chat.clone()).or_default(), attached);
-                        this.queue.put(&chat, &waiting);
-                    }
+                    Ok(waiting) => this.taken_in(&chat, &waiting, cx),
                     Err(error) => {
                         this.queue.error = Some(format!("The message could not be queued: {error}"));
+                        let (card, attached) = before;
+                        this.queue.drop_card(&chat);
+                        this.queue.cards.extend(card.map(|card| (chat.clone(), card)));
+                        this.queue.attached.extend(attached.map(|attached| (chat.clone(), attached)));
                         let empty = this.input.read(cx).value().is_empty();
                         this.give_back(&box_before, files, window, cx);
                         // With nothing typed since, the box goes back exactly, pills and all.
                         if empty {
                             this.fill_box(content_before, window, cx);
                         }
+                        this.tell_waiting(cx);
+                        // Another one may have gone in meanwhile.
+                        this.refresh_queued(cx);
                     }
                 }
-                cx.notify();
             });
         })
         .detach();
+    }
+
+    /// The engine has the message now.
+    fn taken_in(&mut self, chat: &str, waiting: &Value, cx: &mut Context<Self>) {
+        if let Some(card) = self.queue.cards.get_mut(chat) {
+            card.going = card.going.saturating_sub(1);
+        }
+        self.queue.put(chat, waiting);
+        self.tell_waiting(cx);
+        // The reply may have ended while it was on its way.
+        if !self.running {
+            self.flush_queued(cx);
+        }
     }
 
     /// Words and pictures back into the box, under what is typed there.
@@ -252,36 +302,107 @@ impl Composer {
         }
     }
 
-    /// The pencil (`edit`) and ×.
-    fn take_back(&mut self, edit: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// "Edit" on the waiting line: the model must not read it meanwhile.
+    pub fn hold_waiting(&mut self, cx: &mut Context<Self>) {
         let (Some(host), Some(chat)) = (self.queue.host.clone(), self.queue.chat.clone()) else { return };
-        cx.spawn_in(window, async move |this, cx| {
+        if self.queue.cards.get(&chat).is_none_or(|card| card.held || card.going > 0) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
             let answer = host.call("native_take_queued", json!({ "threadId": chat })).await;
-            let _ = this.update_in(cx, |this, window, cx| {
+            // Fails only once the window is gone.
+            let _ = this.update(cx, |this, cx| {
                 match answer {
                     Ok(waiting) => {
-                        let elements = this.queue.waiting_elements().to_vec();
-                        this.queue.drop_card(&chat);
-                        if let Some(text) = waiting["text"].as_str().filter(|_| edit) {
-                            this.give_back(text, pictures_of(&waiting), window, cx);
-                            this.restore_elements(&elements, window, cx);
-                            this.focus(window, cx);
+                        this.queue.put(&chat, &waiting);
+                        // Gone when the model was quicker: then it is read.
+                        if let Some(card) = this.queue.cards.get_mut(&chat) {
+                            card.held = true;
                         }
                     }
                     Err(error) => this.queue.error = Some(error),
                 }
-                cx.notify();
+                this.tell_waiting(cx);
             });
         })
         .detach();
     }
 
-    /// The reply ended with a message still waiting: send it as the next one.
-    pub(crate) fn flush_queued(&mut self, cx: &mut Context<Self>) {
-        if self.queue.card().is_none() {
+    /// Let the held message go, with the words it has now or (`None`) as it
+    /// was.
+    pub fn send_waiting(&mut self, text: Option<String>, cx: &mut Context<Self>) {
+        let (Some(host), Some(chat)) = (self.queue.host.clone(), self.queue.chat.clone()) else { return };
+        let Some(card) = self.queue.cards.get_mut(&chat).filter(|card| card.held) else { return };
+        if let Some(text) = text {
+            card.text = text.trim().to_string();
+        }
+        if card.text.is_empty() && card.pictures.is_empty() {
+            return self.drop_waiting(cx);
+        }
+        card.held = false;
+        if !self.running {
+            return self.send_next(&chat, cx);
+        }
+        card.going += 1;
+        let attached = self.queue.attached.get(&chat).cloned().unwrap_or_default();
+        let workspace = self.picker.root().map(str::to_string);
+        let args = to_engine(&chat, &card.text, &card.pictures, &attached, workspace);
+        self.queue.error = None;
+        self.tell_waiting(cx);
+        cx.spawn(async move |this, cx| {
+            let answer = host.call("native_enqueue", args).await;
+            // Fails only once the window is gone.
+            let _ = this.update(cx, |this, cx| match answer {
+                Ok(waiting) => this.taken_in(&chat, &waiting, cx),
+                Err(error) => {
+                    this.queue.error = Some(format!("The message could not be queued: {error}"));
+                    // Nothing is lost: it stands there to be sent again.
+                    if let Some(card) = this.queue.cards.get_mut(&chat) {
+                        (card.held, card.going) = (true, card.going.saturating_sub(1));
+                    }
+                    this.tell_waiting(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// × on the waiting line.
+    pub fn drop_waiting(&mut self, cx: &mut Context<Self>) {
+        let (Some(host), Some(chat)) = (self.queue.host.clone(), self.queue.chat.clone()) else { return };
+        let Some(held) = self.queue.cards.get(&chat).map(|card| card.held) else { return };
+        self.queue.drop_card(&chat);
+        self.tell_waiting(cx);
+        if held {
             return;
         }
+        cx.spawn(async move |this, cx| {
+            let Err(error) = host.call("native_take_queued", json!({ "threadId": chat })).await else { return };
+            // Fails only once the window is gone.
+            let _ = this.update(cx, |this, cx| {
+                this.queue.error = Some(error);
+                this.refresh_queued(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// What waited is the next message: the reply is over.
+    fn send_next(&mut self, chat: &str, cx: &mut Context<Self>) {
+        let Some(card) = self.queue.cards.remove(chat) else { return };
+        self.attached = self.queue.attached.remove(chat).unwrap_or_default();
+        self.attached.pictures = card.pictures;
+        // In this order the message takes the line's place in one step.
+        cx.emit(ComposerEvent::Send(card.text));
+        self.tell_waiting(cx);
+    }
+
+    /// The reply ended with a message still waiting: send it as the next one.
+    pub(crate) fn flush_queued(&mut self, cx: &mut Context<Self>) {
         let (Some(host), Some(chat)) = (self.queue.host.clone(), self.queue.chat.clone()) else { return };
+        if self.queue.cards.get(&chat).is_none_or(|card| card.held || card.going > 0) {
+            return;
+        }
         cx.spawn(async move |this, cx| {
             // The window may still be switching chats in the same update.
             let still = this.read_with(cx, |this, _| {
@@ -291,125 +412,24 @@ impl Composer {
                 return;
             }
             let answer = host.call("native_take_queued", json!({ "threadId": chat })).await;
+            // Fails only once the window is gone.
             let _ = this.update(cx, |this, cx| {
                 match answer {
                     Ok(waiting) => {
-                        let mut attached = this.queue.attached.remove(&chat).unwrap_or_default();
-                        this.queue.drop_card(&chat);
-                        if let Some(text) = waiting["text"].as_str() {
-                            attached.pictures = pictures_of(&waiting);
-                            this.attached = attached;
-                            cx.emit(ComposerEvent::Send(text.to_string()));
+                        this.queue.put(&chat, &waiting);
+                        match this.queue.cards.contains_key(&chat) {
+                            true => this.send_next(&chat, cx),
+                            false => this.tell_waiting(cx),
                         }
                     }
-                    Err(error) => this.queue.error = Some(error),
+                    Err(error) => {
+                        this.queue.error = Some(error);
+                        cx.notify();
+                    }
                 }
-                cx.notify();
             });
         })
         .detach();
-    }
-
-    /// Let a card that was taken go once it has faded. Called as the box is
-    /// drawn, since every way of taking one ends there.
-    pub(crate) fn retire_card(&mut self, cx: &mut Context<Self>) {
-        if self.queue.leaving.is_none() || self.queue.retiring.is_some() {
-            return;
-        }
-        if theme::get(cx).reduce_motion {
-            self.queue.leaving = None;
-            return;
-        }
-        let wait = cx.background_executor().timer(theme::motion::EXIT);
-        self.queue.retiring = Some(cx.spawn(async move |this, cx| {
-            wait.await;
-            // Fails only once the window is gone.
-            let _ = this.update(cx, |this, cx| {
-                this.queue.leaving = None;
-                this.queue.retiring = None;
-                cx.notify();
-            });
-        }));
-    }
-
-    pub(crate) fn queued_card(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let chat = self.queue.chat.as_deref()?;
-        let (shown, going) = match self.queue.shown(chat) {
-            Some(shown) => (shown, false),
-            None => {
-                let (_, shown) = self.queue.leaving.as_ref().filter(|(of, _)| of == chat)?;
-                (shown.clone(), true)
-            }
-        };
-        let Shown { text, pictures, pills: chips } = shown;
-        let t = theme::get(cx);
-        let (color, space, radius, size) = (t.color, t.space, t.radius, t.control.xs);
-        let edit = ui::icon_button("queued-edit", ui::Name::Pencil, "Edit: back to the box", size, cx)
-            .on_click(cx.listener(|this, _, window, cx| this.take_back(true, window, cx)));
-        let cancel = ui::icon_button("queued-cancel", ui::Name::Close, "Cancel queued message", size, cx)
-            .on_click(cx.listener(|this, _, window, cx| this.take_back(false, window, cx)));
-        let count = match pictures {
-            0 => None,
-            1 => Some("1 image".to_string()),
-            n => Some(format!("{n} images")),
-        };
-        // What the waiting message's `/` pills attach, by their names.
-        let pills = chips.into_iter().enumerate().map(|(at, title)| {
-            div()
-                .debug_selector(move || format!("queued-pill-{at}"))
-                .flex_none()
-                .max_w(space.s6 * 5.)
-                .truncate()
-                .px(space.s1h)
-                .rounded(radius.sm)
-                .bg(color.quiet)
-                .child(title)
-        });
-        let still = t.reduce_motion;
-        let card = div()
-                .relative()
-                .debug_selector(move || if going { "queued-card-leaving" } else { "queued-card" }.to_string())
-                .flex()
-                .items_center()
-                .gap(space.s2)
-                .w_full()
-                .px(space.s3)
-                .py(space.s1)
-                .mb(space.s1h)
-                .rounded(radius.md)
-                .border(theme::stroke::HAIRLINE)
-                .border_color(color.outline)
-                .bg(color.popover)
-                .text_role(Role::Name, cx)
-                .text_color(color.text)
-                .child(ui::icon(ui::Name::Message).size(theme::icon::SM).text_color(color.text_subtle))
-                .child(div().flex_none().text_color(color.text_subtle).child("Queued"))
-                .children(pills)
-                .children(count.map(|c| div().flex_none().text_color(color.text_muted).child(c)))
-                .child(div().flex_1().min_w_0().truncate().child(text.replace('\n', " ")))
-                .child(div().debug_selector(|| "queued-edit".to_string()).child(edit))
-                .child(div().debug_selector(|| "queued-cancel".to_string()).child(cancel));
-        if still {
-            return Some(card.into_any_element());
-        }
-        // It fades up into place and back down, as today's does.
-        let rise = space.s2;
-        let (id, time) = if going {
-            ("queued-leaves", theme::motion::EXIT)
-        } else {
-            ("queued-arrives", theme::motion::BASE)
-        };
-        Some(
-            card.with_animation(
-                id,
-                Animation::new(time).with_easing(|t| theme::motion::ENTER.at(t)),
-                move |card, t| {
-                    let there = if going { 1.0 - t } else { t };
-                    card.opacity(there).top(rise * (1.0 - there))
-                },
-            )
-            .into_any_element(),
-        )
     }
 }
 

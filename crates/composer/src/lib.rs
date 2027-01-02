@@ -2,9 +2,11 @@
 //! controls below. Enter sends, Shift+Enter is a new line.
 
 mod annotate;
+mod chat_words;
 mod disc;
 mod drafts;
 mod drum;
+mod edge_light;
 mod elements;
 mod file_pill;
 mod mention;
@@ -30,6 +32,7 @@ pub use model_picker::ModelPicker;
 pub use ring::ContextRing;
 pub use slash::Ask;
 pub use disc::send_button;
+pub use queue::Waiting;
 pub use slash_picker::Attached;
 
 use std::sync::Arc;
@@ -75,6 +78,8 @@ pub fn box_surface(cx: &App) -> gpui_kit::Div {
 pub enum ComposerEvent {
     Send(String),
     Stop,
+    /// What waits for the running reply changed: [`Composer::waiting`].
+    Waiting,
 }
 
 pub struct Composer {
@@ -97,6 +102,8 @@ pub struct Composer {
     drafts: drafts::Drafts,
     elements: elements::Elements,
     refine: refine::Refine,
+    /// On the box's line while a prompt is refined.
+    edge_light: Entity<edge_light::EdgeLight>,
     suggest: suggest::Suggest,
     typing: typing::Typing,
     terminal_text: terminal_text::TerminalText,
@@ -130,6 +137,7 @@ impl Composer {
             cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
                 InputEvent::PressEnter { shift: false, .. } => this.submit(window, cx),
                 InputEvent::Change => {
+                    this.refine_follows_words(cx);
                     this.save_drafts_soon(cx);
                     this.typing_changed(window, cx);
                     cx.notify();
@@ -169,6 +177,7 @@ impl Composer {
             drafts: drafts::Drafts::default(),
             elements: elements::Elements::default(),
             refine: refine::Refine::default(),
+            edge_light: cx.new(|_| edge_light::EdgeLight::default()),
             suggest: suggest::Suggest::default(),
             typing: typing::Typing::default(),
             terminal_text: Default::default(),
@@ -256,6 +265,7 @@ impl Composer {
             input.set_selected_range(end..end, cx);
         });
         // Only typing says that the words changed.
+        self.refine_follows_words(cx);
         self.save_drafts_soon(cx);
         cx.notify();
     }
@@ -343,6 +353,7 @@ impl Composer {
         }
         if self.queue.chat != chat {
             self.voice_chat(chat.clone());
+            self.cancel_refine(cx);
             // Marks on one chat's picture do not follow into another.
             self.annotator = None;
             if self.list_open() {
@@ -571,7 +582,6 @@ fn with_folder_note(text: String, folders: &[String]) -> String {
 impl Render for Composer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_draft(window, cx);
-        self.retire_card(cx);
         let t = theme::get(cx);
         let color = t.color;
         let value = self.input.read(cx).value();
@@ -598,8 +608,13 @@ impl Render for Composer {
             (false, false) => "Message Aurora",
         };
         let placeholder = at_home.unwrap_or(placeholder);
+        let (strong, changing) = self.refine.words(t.reduce_motion);
+        if changing {
+            window.request_animation_frame();
+        }
         let editor = div()
             .relative()
+            .opacity(strong)
             // Words 14 from the top and 16 from the sides.
             .pt(space.s3 + space.half)
             .pb(space.s2)
@@ -797,7 +812,6 @@ impl Render for Composer {
                 ))
             })
             .children(self.drum(cx))
-            .children(self.queued_card(cx))
             .children(self.annotator_layer(window, cx))
             .children(self.mic_question(cx))
             .child({
@@ -805,12 +819,15 @@ impl Render for Composer {
                 ui::floating_part(
                     "composer-menu",
                     div()
+                        .relative()
                         .on_children_prepainted(move |bounds, _, _| {
                             if let Some(at) = bounds.first() {
                                 frame.set(*at);
                             }
                         })
-                        .child(surface),
+                        .child(surface)
+                        // After the box, whose own line is drawn last of it.
+                        .child(div().absolute().inset_0().child(self.edge_light.clone())),
                 )
             })
             // Floats over the end of the chat, so the box does not move when a

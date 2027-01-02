@@ -77,7 +77,7 @@ fn no_setting_says_more_than_one_short_line() {
 /// The same for texts put together in code, as the pages first show them.
 #[gpui_kit::test]
 fn the_pages_as_they_open_say_little(cx: &mut TestAppContext) {
-    let mut f = open(database(), None, cx);
+    let f = open(database(), None, cx);
     let mut long = Vec::new();
     for entry in CATALOG {
         let view = f.page.clone();

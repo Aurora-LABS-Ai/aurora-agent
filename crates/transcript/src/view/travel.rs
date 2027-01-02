@@ -26,6 +26,9 @@ impl TranscriptView {
             return self.follow_end();
         }
         (self.glide, self.clicked) = (None, None);
+        self.wheel = None;
+        // Asked for the end: the question leaves now, not once the page is there.
+        self.head.at_the_end();
         let here = self.list.logical_scroll_top();
         self.pinned = false;
         self.remeasure_room();

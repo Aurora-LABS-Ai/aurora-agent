@@ -1,5 +1,5 @@
 //! Conversation details and project details: the engine counts, this draws.
-mod format;
+pub(crate) mod format;
 mod project;
 mod session;
 

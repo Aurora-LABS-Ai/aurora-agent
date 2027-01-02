@@ -30,6 +30,8 @@ const READS: &[&str] = &[
     "code_index_build_status",
     "code_index_list_folders",
     "code_index_list_storage",
+    // The header's light: whether the open project has an index.
+    "code_index_probe",
     "cursor_models_list",
     "get_all_providers",
     "get_all_tool_settings",

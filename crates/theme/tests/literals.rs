@@ -185,10 +185,11 @@ fn draws_a_window(file: &Path) -> bool {
         .is_some_and(|manifest| manifest.contains("gpui"))
 }
 
-#[test]
-fn only_the_theme_writes_colours_fonts_sizes_corners_and_durations() {
+/// The project's folder, and every source file of the window's parts but the
+/// theme's.
+fn sources() -> (PathBuf, Vec<PathBuf>) {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let root = crates.parent().unwrap();
+    let root = crates.parent().unwrap().to_path_buf();
     let mut packages: Vec<PathBuf> = fs::read_dir(crates).unwrap().flatten().map(|entry| entry.path()).collect();
     packages.push(root.join("app"));
     let mut files = Vec::new();
@@ -200,6 +201,48 @@ fn only_the_theme_writes_colours_fonts_sizes_corners_and_durations() {
         rust_files(&package.join("examples"), &mut files);
     }
     assert!(files.iter().any(|file| file.starts_with(root.join("app"))), "the window itself was not scanned");
+    (root, files)
+}
+
+/// The lines between `start` and the brace that closes it.
+fn body_of<'a>(text: &'a str, start: &str) -> Vec<&'a str> {
+    let from = text.find(start).unwrap_or_else(|| panic!("no {start}"));
+    text[from..].lines().skip(1).take_while(|line| !line.starts_with('}')).map(str::trim).collect()
+}
+
+/// Alvan, 2027-01-02, after the code index button came in a white of its own:
+/// "no more spread color at all ever, always use one shared color".
+const BUTTON_LOOKS: &[&str] = &["Primary", "Secondary", "Ghost", "Danger", "Destructive", "Success"];
+const SHARED_COLOURS: usize = 82;
+
+#[test]
+fn every_button_and_every_colour_is_a_shared_one() {
+    let (root, files) = sources();
+    let own: Vec<String> = files
+        .iter()
+        .filter(|file| !file.starts_with(root.join("crates").join("ui").join("src")))
+        .filter(|file| fs::read_to_string(file).unwrap().contains("ButtonCustomVariant"))
+        .map(|file| file.strip_prefix(&root).unwrap_or(file).display().to_string())
+        .collect();
+    assert!(own.is_empty(), "a button with a colour of its own; use `ui::button` and a `ButtonKind`: {own:?}");
+
+    let button = fs::read_to_string(root.join("crates/ui/src/button.rs")).unwrap();
+    let looks: Vec<&str> = body_of(&button, "pub enum ButtonKind {")
+        .into_iter()
+        .filter(|line| line.starts_with(char::is_uppercase))
+        .map(|line| line.trim_end_matches(','))
+        .collect();
+    assert_eq!(looks, BUTTON_LOOKS, "a new look for a button: use one that is there, or ask Alvan first");
+
+    let theme = fs::read_to_string(root.join("crates/theme/src/lib.rs")).unwrap();
+    let colours = body_of(&theme, "pub struct Colors {").iter().filter(|line| line.starts_with("pub ")).count();
+    assert!(colours <= SHARED_COLOURS, "a new colour: use one that is there, or ask Alvan first");
+}
+
+#[test]
+fn only_the_theme_writes_colours_fonts_sizes_corners_and_durations() {
+    let (root, files) = sources();
+    let root = root.as_path();
 
     let mut found = Vec::new();
     for file in &files {

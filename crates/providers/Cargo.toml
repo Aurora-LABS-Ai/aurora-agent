@@ -13,13 +13,13 @@ aurora-host = { path = "../host" }
 aurora-models = { path = "../models" }
 aurora-theme = { path = "../theme" }
 aurora-ui = { path = "../ui" }
-gpui-kit = { version = "=1.1.0", features = ["syntect"] }
+gpui-kit = { workspace = true, features = ["syntect"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 async-channel = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 [dev-dependencies]
-gpui-kit = { version = "=1.1.0", features = ["test-support"] }
+gpui-kit = { workspace = true, features = ["test-support"] }
 async-trait = "0.1"
 aurora-models = { path = "../models", features = ["sample"] }
